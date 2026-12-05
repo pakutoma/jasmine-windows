@@ -1,0 +1,74 @@
+name: Warm Windows Deps & Qt 6 Cache
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+    paths:
+      - 'src/build_tools/update_deps.py'
+      - 'src/build_tools/build_qt.py'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-deps-cache
+  cancel-in-progress: false
+
+jobs:
+  warm-cache:
+    name: Build & cache third_party and Qt 6
+    runs-on: windows-2025
+    timeout-minutes: 180
+    steps:
+      - name: Checkout
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          submodules: false
+          persist-credentials: false
+
+      - name: Restore third_party_cache
+        id: cache-deps
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/third_party_cache
+          key: deps-win-x64-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Restore prebuilt Qt 6
+        id: cache-qt
+        uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/third_party/qt
+          key: qt6-win-x64-${{ hashFiles('src/build_tools/update_deps.py', 'src/build_tools/build_qt.py') }}
+
+      - name: Install build dependencies
+        if: steps.cache-deps.outputs.cache-hit != 'true' || steps.cache-qt.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: .\src
+        run: |
+          python build_tools/update_deps.py
+
+      - name: Save third_party_cache
+        if: steps.cache-deps.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/third_party_cache
+          key: deps-win-x64-${{ hashFiles('src/build_tools/update_deps.py') }}
+
+      - name: Build Qt 6 (on cache miss)
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        shell: cmd
+        working-directory: .\src
+        run: |
+          python build_tools/build_qt.py --release --confirm_license
+          if exist third_party\qt_src rmdir third_party\qt_src /s /q
+
+      - name: Save prebuilt Qt 6
+        if: steps.cache-qt.outputs.cache-hit != 'true'
+        continue-on-error: true
+        uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: src/third_party/qt
+          key: qt6-win-x64-${{ hashFiles('src/build_tools/update_deps.py', 'src/build_tools/build_qt.py') }}

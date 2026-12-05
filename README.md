@@ -9,8 +9,8 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pakutoma/jasmine-windows/actions/workflows/windows_jasmine.yml">
-    <img src="https://github.com/pakutoma/jasmine-windows/actions/workflows/windows_jasmine.yml/badge.svg" alt="Build Windows x64 MSI" />
+  <a href="https://github.com/pakutoma/jasmine-windows/actions/workflows/release.yml">
+    <img src="https://github.com/pakutoma/jasmine-windows/actions/workflows/release.yml/badge.svg" alt="Build Windows x64 MSI" />
   </a>
 </p>
 
