@@ -148,7 +148,7 @@ constexpr GUID kTipFunctionProvider = {
 
 #elif defined(JASMINE_MOZC_BUILD)
 
-constexpr char kHelpUrl[] = "https://github.com/pakutoma/jasmine-mozc";
+constexpr char kHelpUrl[] = "https://github.com/pakutoma/jasmine-windows";
 constexpr wchar_t kTaskWindowClassName[] =
     L"Jasmine Immersive Task Message Window";
 

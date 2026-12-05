@@ -9,13 +9,13 @@
 </p>
 
 <p align="center">
-  <a href="https://github.com/pakutoma/jasmine-mozc/actions/workflows/windows_jasmine.yml">
-    <img src="https://github.com/pakutoma/jasmine-mozc/actions/workflows/windows_jasmine.yml/badge.svg" alt="Build Windows x64 MSI" />
+  <a href="https://github.com/pakutoma/jasmine-windows/actions/workflows/windows_jasmine.yml">
+    <img src="https://github.com/pakutoma/jasmine-windows/actions/workflows/windows_jasmine.yml/badge.svg" alt="Build Windows x64 MSI" />
   </a>
 </p>
 
 <p align="center">
-  <a href="https://github.com/pakutoma/jasmine-mozc/releases">GitHub Releases</a>
+  <a href="https://github.com/pakutoma/jasmine-windows/releases">GitHub Releases</a>
   ·
   <a href="https://huggingface.co/pakutoma/jasmine-conversion">変換モデル (Hugging Face)</a>
 </p>
@@ -79,7 +79,7 @@ Jasmine 変換は、Mozc・大規模な事前計算テーブル・軽量な機�
 - **ストレージ空き容量**: 選択する変換モデルに応じて約 1 GB〜10 GB 程度（変換モデルなしでも拡張辞書付き Mozc として動作します）
 
 ### 初回セットアップ
-1. [GitHub Releases](https://github.com/pakutoma/jasmine-mozc/releases) から最新の `JasmineWindows64.msi` をダウンロードして実行します（管理者権限が必要です）。`C:\Program Files (x86)\Jasmine` にインストールされ、既存の Mozc / Google 日本語入力とは別に IME **Jasmine** が登録されます。
+1. [GitHub Releases](https://github.com/pakutoma/jasmine-windows/releases) から最新の `JasmineWindows64.msi` をダウンロードして実行します（管理者権限が必要です）。`C:\Program Files (x86)\Jasmine` にインストールされ、既存の Mozc / Google 日本語入力とは別に IME **Jasmine** が登録されます。
 2. インストール完了後、**「Jasmine 変換データ セットアップ」** ダイアログが自動的に起動します。PC の空き容量に合わせて変換モデル（軽量版 1 GB／標準版 5 GB／大容量版 10 GB）を選択し、**「ダウンロードして適用」** をクリックします（SHA-256 検証および中断後のレジュームに対応しています）。
 3. `Win + Space`（またはタスクバー右下の入力インジケーター）から **Jasmine** を選択すると、IME を切り替えて利用を開始できます。
 4. **常に Jasmine を使う場合（既定の IME の変更）**: `Win + Space` での切り替えは再サインイン時などに元の IME へ戻ることがあるため、Windows の設定から既定の入力方式を変更してください。

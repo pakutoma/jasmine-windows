@@ -69,9 +69,9 @@ QString ReplaceString(const QString &str) {
           "https://support.google.com/gboard/community?hl=ja");
   Replace(replaced, "[ForumName]", QObject::tr("product forum"));
 #elif defined(JASMINE_MOZC_BUILD)
-  Replace(replaced, "[ProductUrl]", "https://github.com/pakutoma/jasmine-mozc");
+  Replace(replaced, "[ProductUrl]", "https://github.com/pakutoma/jasmine-windows");
   Replace(replaced, "[ForumUrl]",
-          "https://github.com/pakutoma/jasmine-mozc/issues");
+          "https://github.com/pakutoma/jasmine-windows/issues");
   Replace(replaced, "[ForumName]", QObject::tr("issues"));
 #else  // GOOGLE_JAPANESE_INPUT_BUILD
   Replace(replaced, "[ProductUrl]", "https://github.com/google/mozc");
