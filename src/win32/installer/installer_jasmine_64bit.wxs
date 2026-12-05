@@ -1,0 +1,230 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Side-by-side Windows x64 MSI installer definition for Jasmine (Jasmine Windows).
+  Coexists cleanly with both upstream Mozc and Google Japanese Input.
+-->
+
+<?define QtCoreFilename="Qt$(var.QtVer)Core.dll" ?>
+<?define QtCoredFilename="Qt$(var.QtVer)Cored.dll" ?>
+<?define QtGuiFilename="Qt$(var.QtVer)Gui.dll" ?>
+<?define QtGuidFilename="Qt$(var.QtVer)Guid.dll" ?>
+<?define QtWidgetsFilename="Qt$(var.QtVer)Widgets.dll" ?>
+<?define QtWidgetsdFilename="Qt$(var.QtVer)Widgetsd.dll" ?>
+
+<Wix xmlns="http://wixtoolset.org/schemas/v4/wxs">
+
+  <Package Name="Jasmine" Language="1041" Codepage="932" Version="$(var.MozcVersion)" Manufacturer="pakutoma" UpgradeCode="$(var.UpgradeCode)" InstallerVersion="500">
+    <SummaryInformation Keywords="Installer" Description="Jasmine インストーラー" Manufacturer="pakutoma" Codepage="932" />
+
+    <Property Id="OS_BUILD_NUMBER" Secure="yes">
+      <RegistrySearch Id="CurrentBuildNumberValue" Type="raw" Root="HKLM" Key="SOFTWARE\Microsoft\Windows NT\CurrentVersion" Name="CurrentBuildNumber" />
+    </Property>
+    <Launch Condition="(OS_BUILD_NUMBER AND (OS_BUILD_NUMBER &gt;= 17763)) OR (REMOVE=&quot;ALL&quot;)" Message="Jasmine をインストールするには Windows 10 1809 以降にアップグレードする必要があります。" />
+
+    <Launch Condition="Privileged" Message="Jasmine をインストールするには管理者権限が必要です。" />
+    <Media Id="1" Cabinet="Jasmine.cab" EmbedCab="yes" CompressionLevel="high" />
+
+    <Property Id="PROCESSOR_ARCHITECTURE" Secure="yes">
+      <RegistrySearch Id="ProcessorArchitectureValue" Type="raw" Root="HKLM" Key="System\CurrentControlSet\Control\Session Manager\Environment" Name="PROCESSOR_ARCHITECTURE" />
+    </Property>
+    <Launch Condition="(NOT (PROCESSOR_ARCHITECTURE=&quot;ARM64&quot;)) OR UPGRADING OR (REMOVE=&quot;ALL&quot;)" Message="このインストーラーは x64 版 Windows 専用です。" />
+
+    <!-- Set Add/Remove Program Icon -->
+    <Icon Id="add_remove_program_icon.ico" SourceFile="$(var.AddRemoveProgramIconPath)" />
+    <Property Id="ARPPRODUCTICON" Value="add_remove_program_icon.ico" />
+
+    <!-- Disable Modify and Repair buttons. -->
+    <Property Id="ARPNOMODIFY" Value="1" />
+    <Property Id="ARPNOREPAIR" Value="1" />
+
+    <Upgrade Id="$(var.UpgradeCode)">
+      <UpgradeVersion Minimum="0.0.0.0" IncludeMinimum="yes" Maximum="$(var.MozcVersion)" IncludeMaximum="yes" OnlyDetect="no" Property="UPGRADING" />
+      <UpgradeVersion Minimum="$(var.MozcVersion)" IncludeMinimum="no" OnlyDetect="yes" Property="NEWERVERSIONDETECTED" />
+    </Upgrade>
+
+    <UI>
+      <Error Id="4000" Message="新しいバージョンの Jasmine が既にインストールされています。" />
+    </UI>
+
+    <Feature Id="JasmineInstall" Title="Jasmine" Level="1">
+      <ComponentRef Id="JasmineTIP32" />
+      <ComponentRef Id="JasmineTIP64" />
+      <ComponentRef Id="JasmineBroker" />
+      <ComponentRef Id="JasmineConverter" />
+      <ComponentRef Id="JasmineCacheService" />
+      <ComponentRef Id="JasmineRenderer" />
+      <ComponentRef Id="JasmineTool" />
+      <ComponentRef Id="JasmineNotice" />
+      <ComponentRef Id="JasmineLicense" />
+      <?if $(var.VSConfigurationName) = "Release" ?>
+        <ComponentRef Id="msvcp140" />
+        <ComponentRef Id="msvcp140_1" />
+        <ComponentRef Id="msvcp140_2" />
+        <ComponentRef Id="vcruntime140" />
+        <ComponentRef Id="vcruntime140_1" />
+        <ComponentRef Id="QtCoreDll" />
+        <ComponentRef Id="QtGuiDll" />
+        <ComponentRef Id="QtWidgetsDll" />
+        <ComponentRef Id="QWindowsDll" />
+      <?else?>
+        <ComponentRef Id="QtCoredDll" />
+        <ComponentRef Id="QtGuidDll" />
+        <ComponentRef Id="QtWidgetsdDll" />
+        <ComponentRef Id="QWindowsdDll" />
+      <?endif?>
+      <ComponentRef Id="SysProcs" />
+      <ComponentRef Id="PrelaunchProcesses" />
+      <ComponentRef Id="CreditsEn" />
+    </Feature>
+
+    <Binary Id="jasmine_installer_helper.dll" SourceFile="$(var.CustomActions64Path)" />
+
+    <CustomAction Id="RegisterTIP64" DllEntry="RegisterTIP" Execute="deferred" Impersonate="no" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="RegisterTIPRollback64" DllEntry="RegisterTIPRollback" Execute="rollback" Impersonate="no" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="UnregisterTIP64" DllEntry="UnregisterTIP" Execute="deferred" Impersonate="no" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="UnregisterTIPRollback64" DllEntry="UnregisterTIPRollback" Execute="rollback" Impersonate="no" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="EnsureAllApplicationPackagesPermisssions" DllEntry="EnsureAllApplicationPackagesPermisssions" Execute="deferred" Impersonate="no" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="ShutdownServer" DllEntry="ShutdownServer" Impersonate="yes" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="RestoreUserIMEEnvironment" DllEntry="RestoreUserIMEEnvironment" Impersonate="yes" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="InitialInstallation" DllEntry="InitialInstallation" Execute="deferred" Impersonate="no" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="InitialInstallationCommit" DllEntry="InitialInstallationCommit" Execute="commit" Impersonate="no" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="EnableTipProfile" DllEntry="EnableTipProfile" Execute="commit" Impersonate="yes" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="FixupConfigFilePermission" DllEntry="FixupConfigFilePermission" Execute="commit" Impersonate="yes" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="HideCancelButton" DllEntry="HideCancelButton" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="SaveCustomActionData" DllEntry="SaveCustomActionData" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="RestoreServiceState" DllEntry="RestoreServiceState" Impersonate="no" Execute="deferred" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="StopCacheServiceForRollback" DllEntry="StopCacheService" Impersonate="no" Execute="rollback" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+    <CustomAction Id="NewerVersionError" Error="4000" />
+    <CustomAction Id="LaunchJasmineDataSetup" DllEntry="LaunchJasmineDataSetup" Execute="immediate" Impersonate="yes" Return="ignore" BinaryRef="jasmine_installer_helper.dll" />
+
+    <InstallExecuteSequence>
+      <Custom Action="InitialInstallation" After="InstallInitialize" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+      <Custom Action="HideCancelButton" After="InitialInstallation" />
+      <Custom Action="SaveCustomActionData" Before="StopServices" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
+      <StopServices />
+      <DeleteServices />
+      <Custom Action="RestoreUserIMEEnvironment" After="DeleteServices" Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE)" />
+      <Custom Action="UnregisterTIPRollback64" After="RestoreUserIMEEnvironment" Condition="(REMOVE=&quot;ALL&quot;) AND UPGRADINGPRODUCTCODE AND (VersionNT64)" />
+      <Custom Action="UnregisterTIP64" After="UnregisterTIPRollback64" Condition="(REMOVE=&quot;ALL&quot;) AND (NOT UPGRADINGPRODUCTCODE) AND (VersionNT64)" />
+      <Custom Action="ShutdownServer" Before="InstallValidate" />
+      <Custom Action="NewerVersionError" After="FindRelatedProducts" Condition="NEWERVERSIONDETECTED" />
+      <InstallExecute Before="RemoveExistingProducts" />
+      <RemoveExistingProducts Before="StopCacheServiceForRollback" />
+      <Custom Action="StopCacheServiceForRollback" Before="RestoreServiceState" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
+      <Custom Action="RestoreServiceState" Before="RegisterTIPRollback64" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
+      <Custom Action="RegisterTIPRollback64" Before="RegisterTIP64" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (VersionNT64) AND (NOT UPGRADING)" />
+      <Custom Action="RegisterTIP64" Before="EnsureAllApplicationPackagesPermisssions" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (VersionNT64)" />
+      <Custom Action="EnsureAllApplicationPackagesPermisssions" Before="InitialInstallationCommit" Condition="(NOT (REMOVE=&quot;ALL&quot;))" />
+      <Custom Action="InitialInstallationCommit" Before="FixupConfigFilePermission" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+      <Custom Action="FixupConfigFilePermission" Before="EnableTipProfile" Condition="NOT (REMOVE=&quot;ALL&quot;)" />
+      <Custom Action="EnableTipProfile" Before="InstallFinalize" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (NOT UPGRADING)" />
+      <Custom Action="LaunchJasmineDataSetup" After="InstallFinalize" Condition="(NOT (REMOVE=&quot;ALL&quot;)) AND (UILevel &gt;= 3)" />
+      <?if ($(var.VSConfigurationName) = "Release") ?>
+        <ScheduleReboot After="InstallFinalize" Condition="(REMOVE=&quot;ALL&quot;)" />
+      <?endif?>
+    </InstallExecuteSequence>
+
+    <StandardDirectory Id="ProgramFilesFolder">
+      <Directory Id="JasmineDir" Name="Jasmine">
+        <Component Id="JasmineConverter">
+          <File Id="jasmine_server.exe" Name="jasmine_server.exe" DiskId="1" Checksum="yes" Source="$(var.MozcServer64Path)" Vital="yes" />
+        </Component>
+        <Component Id="JasmineCacheService">
+          <File Id="jasmine_cache_service.exe" Name="jasmine_cache_service.exe" DiskId="1" Checksum="yes" Source="$(var.MozcCacheService64Path)" Vital="yes" KeyPath="yes" />
+          <ServiceInstall Id="JasmineCacheService" Name="JasmineCacheService" DisplayName="@[#jasmine_cache_service.exe],-100" Description="@[#jasmine_cache_service.exe],-101" Type="ownProcess" Start="auto" ErrorControl="normal" />
+          <ServiceControl Id="StopJasmineCacheService" Name="JasmineCacheService" Stop="both" Remove="uninstall" Wait="yes" />
+        </Component>
+        <Component Id="JasmineTIP32" Permanent="no" Bitness="always32">
+          <File Id="jasmine_tip32.dll" Name="jasmine_tip32.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP32Path)" Vital="yes" />
+        </Component>
+        <Component Id="JasmineTIP64" Permanent="no" Bitness="always64">
+          <File Id="jasmine_tip64.dll" Name="jasmine_tip64.dll" DiskId="1" Checksum="yes" Source="$(var.MozcTIP64Path)" Vital="yes" />
+        </Component>
+        <Component Id="JasmineBroker" Permanent="no">
+          <File Id="jasmine_broker.exe" Name="jasmine_broker.exe" DiskId="1" Checksum="yes" Source="$(var.MozcBroker64Path)" Vital="yes" />
+        </Component>
+        <Component Id="JasmineRenderer">
+          <File Id="jasmine_renderer.exe" Name="jasmine_renderer.exe" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.MozcRenderer64Path)" />
+        </Component>
+        <Component Id="JasmineTool">
+          <File Id="jasmine_tool.exe" Name="jasmine_tool.exe" DiskId="1" Checksum="yes" Source="$(var.MozcToolPath)" Vital="yes" />
+        </Component>
+        <Component Id="JasmineNotice">
+          <File Id="NOTICE.jasmine" Name="NOTICE.jasmine" DiskId="1" Checksum="yes" Source="$(var.JasmineNoticePath)" />
+        </Component>
+        <Component Id="JasmineLicense">
+          <File Id="LICENSE" Name="LICENSE" DiskId="1" Checksum="yes" Source="$(var.JasmineLicensePath)" />
+        </Component>
+        <?if $(var.VSConfigurationName) = "Release" ?>
+          <Component Id="msvcp140">
+            <File Id="msvcp140.dll" Name="msvcp140.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/msvcp140.dll" />
+          </Component>
+          <Component Id="msvcp140_1">
+            <File Id="msvcp140_1.dll" Name="msvcp140_1.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/msvcp140_1.dll" />
+          </Component>
+          <Component Id="msvcp140_2">
+            <File Id="msvcp140_2.dll" Name="msvcp140_2.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/msvcp140_2.dll" />
+          </Component>
+          <Component Id="vcruntime140">
+            <File Id="vcruntime140.dll" Name="vcruntime140.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/vcruntime140.dll" />
+          </Component>
+          <Component Id="vcruntime140_1">
+            <File Id="vcruntime140_1.dll" Name="vcruntime140_1.dll" DiskId="1" Checksum="yes" Source="$(var.ReleaseRedistCrt64Dir)/vcruntime140_1.dll" />
+          </Component>
+          <Component Id="QtCoreDll">
+            <RemoveFile Id="$(var.QtCoreFilename)" Name="$(var.QtCoreFilename)" On="install" />
+            <File Id="$(var.QtCoreFilename)" Name="$(var.QtCoreFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtCoreFilename)" />
+          </Component>
+          <Component Id="QtGuiDll">
+            <RemoveFile Id="$(var.QtGuiFilename)" Name="$(var.QtGuiFilename)" On="install" />
+            <File Id="$(var.QtGuiFilename)" Name="$(var.QtGuiFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtGuiFilename)" />
+          </Component>
+          <Component Id="QtWidgetsDll">
+            <RemoveFile Id="$(var.QtWidgetsFilename)" Name="$(var.QtWidgetsFilename)" On="install" />
+            <File Id="$(var.QtWidgetsFilename)" Name="$(var.QtWidgetsFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtWidgetsFilename)" />
+          </Component>
+        <?else?>
+          <Component Id="QtCoredDll">
+            <RemoveFile Id="$(var.QtCoredFilename)" Name="$(var.QtCoredFilename)" On="install" />
+            <File Id="$(var.QtCoredFilename)" Name="$(var.QtCoredFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtCoredFilename)" />
+          </Component>
+          <Component Id="QtGuidDll">
+            <RemoveFile Id="$(var.QtGuidFilename)" Name="$(var.QtGuidFilename)" On="install" />
+            <File Id="$(var.QtGuidFilename)" Name="$(var.QtGuidFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtGuidFilename)" />
+          </Component>
+          <Component Id="QtWidgetsdDll">
+            <RemoveFile Id="$(var.QtWidgetsdFilename)" Name="$(var.QtWidgetsdFilename)" On="install" />
+            <File Id="$(var.QtWidgetsdFilename)" Name="$(var.QtWidgetsdFilename)" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/bin/$(var.QtWidgetsdFilename)" />
+          </Component>
+        <?endif?>
+        <Directory Id="DocumentsDir" Name="documents">
+          <Component Id="CreditsEn">
+            <File Id="credits_en.html" Name="credits_en.html" DiskId="1" Checksum="yes" Vital="yes" Source="$(var.DocumentsDir)/credits_en.html" />
+          </Component>
+        </Directory>
+        <Directory Id="QtPlatformsPluginDir" Name="platforms">
+          <?if $(var.VSConfigurationName) = "Debug" ?>
+            <Component Id="QWindowsdDll">
+              <RemoveFile Id="qwindowsd.dll" Name="qwindowsd.dll" On="install" />
+              <File Id="qwindowsd.dll" Name="qwindowsd.dll" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/plugins/platforms/qwindowsd.dll" />
+            </Component>
+          <?else?>
+            <Component Id="QWindowsDll">
+              <RemoveFile Id="qwindows.dll" Name="qwindows.dll" On="install" />
+              <File Id="qwindows.dll" Name="qwindows.dll" DiskId="1" Vital="yes" Checksum="yes" Source="$(var.QtDir)/plugins/platforms/qwindows.dll" />
+            </Component>
+          <?endif?>
+        </Directory>
+      </Directory>
+    </StandardDirectory>
+
+    <Component Id="SysProcs" Directory="TARGETDIR">
+      <RegistryValue Id="SysProcsJasmineConverter" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="jasmine_server.exe" Value="0" Action="write" Type="integer" />
+      <RegistryValue Id="SysProcsJasmineRenderer" Root="HKLM" Key="SYSTEM\CurrentControlSet\Control\Terminal Server\SysProcs" Name="jasmine_renderer.exe" Value="0" Action="write" Type="integer" />
+    </Component>
+
+    <Component Id="PrelaunchProcesses" Directory="TARGETDIR">
+      <RegistryValue Id="RunBroker" Root="HKLM" Key="Software\Microsoft\Windows\CurrentVersion\Run" Name="Jasmine Prelauncher" Action="write" Type="string" Value="&quot;[JasmineDir]jasmine_broker.exe&quot; --mode=prelaunch_processes" />
+    </Component>
+  </Package>
+</Wix>

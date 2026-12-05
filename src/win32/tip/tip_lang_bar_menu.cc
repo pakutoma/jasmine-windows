@@ -1,0 +1,423 @@
+// Copyright 2010-2021, Google Inc.
+// All rights reserved.
+//
+// Redistribution and use in source and binary forms, with or without
+// modification, are permitted provided that the following conditions are
+// met:
+//
+//     * Redistributions of source code must retain the above copyright
+// notice, this list of conditions and the following disclaimer.
+//     * Redistributions in binary form must reproduce the above
+// copyright notice, this list of conditions and the following disclaimer
+// in the documentation and/or other materials provided with the
+// distribution.
+//     * Neither the name of Google Inc. nor the names of its
+// contributors may be used to endorse or promote products derived from
+// this software without specific prior written permission.
+//
+// THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+// "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+// LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+// A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+// OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+// SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+// LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+// DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+// THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+// (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+// OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+#include "win32/tip/tip_lang_bar_menu.h"
+
+#include <atlbase.h>
+#include <atltypes.h>
+#include <commctrl.h>
+#include <ctffunc.h>
+#include <ctfutb.h>
+#include <ole2.h>
+#include <olectl.h>
+#include <strsafe.h>
+#include <wil/com.h>
+#include <wil/resource.h>
+#include <windows.h>
+#include <winuser.h>
+
+#include <algorithm>
+#include <cstddef>
+#include <string>
+#include <utility>
+
+#include "base/win32/com.h"
+#include "base/win32/com_implements.h"
+#include "win32/base/tsf_profile.h"
+#include "win32/tip/tip_dll_module.h"
+#include "win32/tip/tip_lang_bar_callback.h"
+#include "win32/tip/tip_resource.h"
+
+namespace mozc {
+namespace win32 {
+
+template <>
+bool IsIIDOf<ITfLangBarItemButton>(REFIID riid) {
+  return IsIIDOf<ITfLangBarItemButton, ITfLangBarItem>(riid);
+}
+
+namespace tsf {
+namespace {
+
+// Represents the cookie for the sink to a TipLangBarButton object.
+constexpr int kTipLangBarMenuCookie =
+    (('M' << 24) | ('o' << 16) | ('z' << 8) | ('c' << 0));
+
+// Loads an icon from the resource. An icon ID 0 represents "no icon".
+HICON LoadIconFromResource(HINSTANCE instance, UINT icon_id) {
+  const auto icon_size = ::GetSystemMetrics(SM_CYSMICON);
+  return static_cast<HICON>(::LoadImage(instance, MAKEINTRESOURCE(icon_id),
+                                        IMAGE_ICON, icon_size, icon_size,
+                                        LR_CREATEDIBSECTION));
+}
+
+}  // namespace
+
+HRESULT TipLangBarMenuDataArray::Init(HINSTANCE instance,
+                                      const TipLangBarMenuItem* menu,
+                                      int count) {
+  HRESULT result = S_OK;
+
+  // Attach menu texts and icons.
+  for (int i = 0; i < count; ++i) {
+    TipLangBarMenuData data = {};
+    if ((menu[i].flags_ & TF_LBMENUF_SEPARATOR) == 0) {
+      // Retrieve the menu text and button icon.
+      ::LoadString(instance, menu[i].text_id_, &data.text_[0],
+                   std::size(data.text_));
+    }
+    data.flags_ = menu[i].flags_;
+    data.item_id_ = menu[i].item_id_;
+    data.text_id_ = menu[i].text_id_;
+    data.icon_id_ = menu[i].icon_id_;
+    data_.push_back(data);
+  }
+
+  return result;
+}
+
+size_t TipLangBarMenuDataArray::size() const { return data_.size(); }
+
+TipLangBarMenuData* TipLangBarMenuDataArray::data(size_t i) {
+  if (i >= size()) {
+    return nullptr;
+  }
+  return &data_[i];
+}
+
+// Implements the constructor of the TipLangBarButton class.
+TipLangBarButton::TipLangBarButton(
+    wil::com_ptr_nothrow<TipLangBarCallback> lang_bar_callback)
+    : lang_bar_callback_(std::move(lang_bar_callback)),
+      menu_selected_(0),
+      disabled_(false) {
+  // Initialize its TF_LANGBARITEMINFO object, which contains the properties of
+  // this item and is copied to the TSF manager in GetInfo() function.
+  item_info_.clsidService = TsfProfile::GetTextServiceGuid();
+  item_info_.guidItem = GUID_LBI_INPUTMODE;
+  // The visibility of a langbar-item in the minimized langbar is actually
+  // controlled by TF_LBI_STYLE_SHOWNINTRAY flag despite the fact that the
+  // document says "This flag is not currently supported".
+  // http://msdn.microsoft.com/en-us/library/ms629078.aspx
+  // http://b/2275633
+  item_info_.dwStyle = TF_LBI_STYLE_BTN_BUTTON | TF_LBI_STYLE_SHOWNINTRAY;
+  item_info_.ulSort = 0;
+  item_info_.szDescription[0] = L'\0';
+}
+
+// Implements the ITfLangBarItem::GetInfo() function.
+// This function is called by Windows to update this button.
+STDMETHODIMP TipLangBarButton::GetInfo(TF_LANGBARITEMINFO* item_info) {
+  if (item_info == nullptr) {
+    return E_INVALIDARG;
+  }
+
+  // Just copies the cached TF_LANGBARITEMINFO object.
+  *item_info = item_info_;
+  return S_OK;
+}
+
+// Implements the ITfLangBarItem::GetStatus() function.
+// This function is called by Windows to retrieve the current status of this
+// button.
+STDMETHODIMP TipLangBarButton::GetStatus(DWORD* status) {
+  // TF_LBI_STATUS_DISABLED is never set. The disabled state is represented by
+  // a dedicated icon and description instead. See SetEnabled().
+  *status = 0;
+  return S_OK;
+}
+
+// Implements the ITfLangBarItem::Show() function.
+// This function is called by Windows to notify the display status of this
+// button has been updated.
+STDMETHODIMP TipLangBarButton::Show(BOOL show) {
+  // Just return because this button is always shown, i.e. we do not have to
+  // manage the display state of this button.
+  return E_NOTIMPL;
+}
+
+// Implements the ITfLangBarItem::GetTooltipString() function.
+// This function is called when Windows to retrieve the tool-tip string of
+// this button.
+STDMETHODIMP TipLangBarButton::GetTooltipString(BSTR* tooltip) {
+  // Created a COM string from the description and copy it.
+  *tooltip = ::SysAllocString(&item_info_.szDescription[0]);
+  return (*tooltip ? S_OK : E_OUTOFMEMORY);
+}
+
+// Implements the ITfLangBarItemButton::OnClick() function.
+// This function is called by Windows when this button is clicked.
+STDMETHODIMP TipLangBarButton::OnClick(TfLBIClick click, POINT point,
+                                       const RECT* rect) {
+  if (click == TF_LBI_CLK_LEFT) {
+    return lang_bar_callback_->OnItemClick(item_info_.szDescription);
+  }
+
+  // If context menu is disabled, do nothing.
+  if (disabled_) {
+    return S_OK;
+  }
+
+  wil::unique_hmenu menu(::CreatePopupMenu());
+  for (size_t i = 0; i < menu_data_size(); ++i) {
+    TipLangBarMenuData* data = menu_data(i);
+    const UINT id = static_cast<UINT>(data->item_id_);
+    MENUITEMINFO info = {};
+    info.cbSize = CCSIZEOF_STRUCT(MENUITEMINFO, hbmpItem);
+    if (data->flags_ == TF_LBMENUF_SEPARATOR) {
+      info.fMask |= MIIM_FTYPE;
+      info.fType |= MFT_SEPARATOR;
+    } else {
+      info.fMask |= MIIM_ID;
+      info.wID = id;
+
+      info.fMask |= MIIM_FTYPE;
+      info.fType |= MFT_STRING;
+
+      info.fMask |= MIIM_STRING;
+      info.dwTypeData = data->text_;
+
+      switch (data->flags_) {
+        case TF_LBMENUF_RADIOCHECKED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_CHECKED;
+          info.fMask |= MIIM_FTYPE;
+          info.fType |= MFT_RADIOCHECK;
+          break;
+        case TF_LBMENUF_CHECKED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_CHECKED;
+          break;
+        case TF_LBMENUF_SUBMENU:
+          // TODO(yukawa): Support this.
+          break;
+        case TF_LBMENUF_GRAYED:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_GRAYED;
+          break;
+        default:
+          info.fMask |= MIIM_STATE;
+          info.fState |= MFS_ENABLED;
+          break;
+      }
+    }
+    ::InsertMenuItem(menu.get(), i, TRUE, &info);
+  }
+
+  // Caveats: TPM_NONOTIFY is important because the attached window may
+  // change the menu state unless this flag is specified. We actually suffered
+  // from this issue with Internet Explorer 10 on Windows 8. b/10217103.
+  constexpr DWORD kMenuFlags = TPM_NONOTIFY | TPM_RETURNCMD | TPM_LEFTALIGN |
+                               TPM_TOPALIGN | TPM_LEFTBUTTON;
+
+  // Make sure that the x-coordinate is inside the work-area.
+  const HMONITOR monitor_handle =
+      ::MonitorFromPoint(point, MONITOR_DEFAULTTONEAREST);
+  if (monitor_handle != nullptr) {
+    MONITORINFO monitor_info = {};
+    monitor_info.cbSize = CCSIZEOF_STRUCT(MONITORINFO, dwFlags);
+    if (::GetMonitorInfo(monitor_handle, &monitor_info)) {
+      point.x = std::clamp(point.x, monitor_info.rcWork.left,
+                           monitor_info.rcWork.right);
+    }
+  }
+
+  const BOOL result = ::TrackPopupMenu(menu.get(), kMenuFlags, point.x, point.y,
+                                       0, ::GetFocus(), nullptr);
+  if (!result) {
+    return E_FAIL;
+  }
+  return lang_bar_callback_->OnMenuSelect(
+      static_cast<TipLangBarCallback::ItemId>(result));
+}
+
+// Implements the ITfLangBarItemButton::GetText() function.
+// This function is called by Windows to retrieve the text label of this
+// button.
+STDMETHODIMP TipLangBarButton::GetText(BSTR* text) {
+  *text = ::SysAllocString(&item_info_.szDescription[0]);
+  return (*text ? S_OK : E_OUTOFMEMORY);
+}
+
+// Implements the ITfSource::AdviseSink() function.
+STDMETHODIMP TipLangBarButton::AdviseSink(REFIID interface_id,
+                                          IUnknown* unknown, DWORD* cookie) {
+  // Return if the caller tries to start advising any events except the
+  // ITfLangBarItemSink events.
+  if (!IsEqualIID(IID_ITfLangBarItemSink, interface_id))
+    return CONNECT_E_CANNOTCONNECT;
+
+  // Exit if this object has a sink which advising ITfLangBarItemSink events.
+  if (item_sink_ != nullptr) return CONNECT_E_ADVISELIMIT;
+
+  // Retrieve the ITfLangBarItemSink interface from the given object and store
+  // it into |item_sink_|.
+  item_sink_ = ComQuery<ITfLangBarItemSink>(unknown);
+  if (item_sink_ == nullptr) {
+    return E_INVALIDARG;
+  }
+
+  // Return the cookie of this object.
+  *cookie = kTipLangBarMenuCookie;
+  return S_OK;
+}
+
+STDMETHODIMP TipLangBarButton::UnadviseSink(DWORD cookie) {
+  if (cookie != kTipLangBarMenuCookie) {
+    return E_INVALIDARG;
+  }
+  if (item_sink_ == nullptr) {
+    return CONNECT_E_NOCONNECTION;
+  }
+
+  // Release the copy of this event.
+  item_sink_.reset();
+
+  return S_OK;
+}
+
+// Initializes a TipLangBarButton instance.
+// This function is called by a text service to provide the information
+// required for creating a button. A text service MUST call this function
+// before calling the ITfLangBarItemMgr::AddItem() function and adding this
+// button to a language bar.
+HRESULT TipLangBarButton::Init(HINSTANCE instance, int string_id,
+                               const TipLangBarMenuItem* menu, int count,
+                               const TipLangBarMenuItem& menu_for_disabled) {
+  TipLangBarMenuDataArray array;
+  if (SUCCEEDED(array.Init(instance, &menu_for_disabled, 1))) {
+    menu_data_for_disabled_ = *array.data(0);
+  }
+  wchar_t buffer[TF_LBI_DESC_MAXLEN];
+  ::LoadString(instance, string_id, buffer, std::size(buffer));
+  description_for_enabled_ = buffer;
+
+  // Retrieve the text label from the resource.
+  // This string is also used as a tool-tip text.
+  ::LoadString(instance, string_id, &item_info_.szDescription[0],
+               std::size(item_info_.szDescription));
+
+  // Create a new TipLangBarMenuItem object.
+  menu_data_.Init(instance, menu, count);
+
+  return S_OK;
+}
+
+HRESULT TipLangBarButton::OnUpdate(DWORD update_flag) {
+  // For some reason, this method might be called when the event sink is not
+  // available. See b/2977835 for details.
+  if (item_sink_ == nullptr) {
+    return E_FAIL;
+  }
+  return item_sink_->OnUpdate(update_flag);
+}
+
+TipLangBarMenuData* TipLangBarButton::menu_data(size_t i) {
+  return menu_data_.data(i);
+}
+
+size_t TipLangBarButton::menu_data_size() const { return menu_data_.size(); }
+
+void TipLangBarButton::SetDescription(const std::wstring& description) {
+  ::StringCchCopy(item_info_.szDescription, std::size(item_info_.szDescription),
+                  description.c_str());
+}
+
+// Implements the ITfLangBarItemButton::InitMenu() function.
+// This function is not used for a button (as opposed to a button menu).
+STDMETHODIMP TipLangBarButton::InitMenu(ITfMenu* menu) { return S_OK; }
+
+// Implements the ITfLangBarItemButton::OnMenuSelect() function.
+// This function is not used for a button (as opposed to a button menu). The
+// context menu is handled in OnClick() instead.
+STDMETHODIMP TipLangBarButton::OnMenuSelect(UINT menu_id) { return E_NOTIMPL; }
+
+STDMETHODIMP TipLangBarButton::GetIcon(HICON* icon) {
+  if (icon == nullptr) {
+    return E_INVALIDARG;
+  }
+
+  // MSIME 2012 shows special icon when the LangBar item is disabled. Here we
+  // adopt this behavior for the consistency.
+  const TipLangBarMenuData& data =
+      disabled_ ? menu_data_for_disabled_ : *menu_data(menu_selected_);
+
+  //  Excerpt: http://msdn.microsoft.com/en-us/library/ms628718.aspx
+  //  The caller must free this icon when it is no longer required by
+  //  calling DestroyIcon.
+  *icon = LoadIconFromResource(TipDllModule::module_handle(), data.icon_id_);
+  return (*icon ? S_OK : E_FAIL);
+}
+
+HRESULT TipLangBarButton::SelectMenuItem(UINT menu_id) {
+  // Now SelectMenuItem may be called frequently to update LangbarItem for
+  // every key input.  So we call TipLangBarButton::OnUpdate only if any item
+  // state is updated.
+  bool item_state_changed = false;
+  for (size_t i = 0; i < menu_data_size(); ++i) {
+    TipLangBarMenuData* data = menu_data(i);
+    if (data->item_id_ == menu_id) {
+      if ((data->flags_ & TF_LBMENUF_RADIOCHECKED) != 0 ||
+          menu_selected_ != static_cast<UINT>(i)) {
+        item_state_changed |= true;
+      }
+      data->flags_ |= TF_LBMENUF_RADIOCHECKED;
+      menu_selected_ = static_cast<UINT>(i);
+    } else {
+      if (data->flags_ != 0) {
+        item_state_changed |= true;
+      }
+      data->flags_ &= ~TF_LBMENUF_RADIOCHECKED;
+    }
+  }
+  if (item_state_changed) {
+    TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+  }
+  return S_OK;
+}
+
+HRESULT TipLangBarButton::SetEnabled(bool enabled) {
+  disabled_ = !enabled;
+
+  // For button type element, adopt special behavior to be consistent with
+  // MSIME 2012's behavior.
+  if (enabled) {
+    const HRESULT result = SelectMenuItem(menu_data(menu_selected_)->item_id_);
+    SetDescription(description_for_enabled_);
+    TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+    return result;
+  }
+  SetDescription(menu_data_for_disabled_.text_);
+  TipLangBarButton::OnUpdate(TF_LBI_ICON | TF_LBI_STATUS | TF_LBI_TEXT);
+  return S_OK;
+}
+
+}  // namespace tsf
+}  // namespace win32
+}  // namespace mozc

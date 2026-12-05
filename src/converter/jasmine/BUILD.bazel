@@ -1,0 +1,136 @@
+load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test")
+
+package(default_visibility = ["//:__subpackages__"])
+
+mozc_cc_library(
+    name = "mapped_file",
+    srcs = ["mapped_file.cc"],
+    hdrs = ["mapped_file.h"],
+    deps = [
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_library(
+    name = "lightgbm_model",
+    srcs = ["lightgbm_model.cc"],
+    hdrs = ["lightgbm_model.h"],
+    deps = [
+        ":mapped_file",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_library(
+    name = "jasmine_tables",
+    srcs = ["jasmine_tables.cc"],
+    hdrs = ["jasmine_tables.h"],
+    deps = [
+        ":mapped_file",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_library(
+    name = "jasmine_reranker",
+    srcs = ["jasmine_reranker.cc"],
+    hdrs = ["jasmine_reranker.h"],
+    deps = [
+        ":jasmine_tables",
+        ":lightgbm_model",
+        "@com_google_absl//absl/container:flat_hash_map",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_library(
+    name = "jasmine_engine",
+    srcs = ["jasmine_engine.cc"],
+    hdrs = ["jasmine_engine.h"],
+    deps = [
+        ":jasmine_reranker",
+        ":jasmine_tables",
+        ":lightgbm_model",
+        "//base:thread",
+        "@com_google_absl//absl/functional:any_invocable",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/synchronization",
+        "@com_google_absl//absl/types:span",
+    ],
+)
+
+mozc_cc_test(
+    name = "jasmine_tables_test",
+    srcs = ["jasmine_tables_test.cc"],
+    env = {
+        "JASMINE_DATA_DIR": ".",
+        "JASMINE_MODEL_PATH": "model.txt",
+    },
+    deps = [
+        ":jasmine_engine",
+        ":jasmine_reranker",
+        ":jasmine_tables",
+        ":lightgbm_model",
+        "//base:thread",
+        "//testing:gunit_main",
+        "//testing:mozctest",
+        "@com_google_absl//absl/cleanup",
+        "@com_google_absl//absl/container:flat_hash_set",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_binary(
+    name = "jasmine_parity_main",
+    srcs = ["jasmine_parity_main.cc"],
+    deps = [
+        ":jasmine_reranker",
+        ":jasmine_tables",
+        ":lightgbm_model",
+        ":mapped_file",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:parse",
+        "@com_google_absl//absl/strings",
+    ],
+)
+
+mozc_cc_binary(
+    name = "jasmine_mozc_eval_main",
+    testonly = True,
+    srcs = ["jasmine_mozc_eval_main.cc"],
+    deps = [
+        ":jasmine_engine",
+        ":jasmine_tables",
+        "//base:init_mozc",
+        "//base:system_util",
+        "//config:config_handler",
+        "//converter:converter_interface",
+        "//converter:immutable_converter",
+        "//converter:segments",
+        "//data_manager",
+        "//engine",
+        "//protocol:commands_cc_proto",
+        "//protocol:config_cc_proto",
+        "//request:conversion_request",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log:check",
+        "@com_google_absl//absl/strings",
+    ],
+)

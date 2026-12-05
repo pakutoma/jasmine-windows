@@ -1,0 +1,174 @@
+Jasmine Windows
+===============
+
+Jasmine Windows (installed as Jasmine) is a derivative of Mozc
+(https://github.com/google/mozc, BSD-3-Clause) that integrates Jasmine
+conversion (a GBDT reranker over the Mozc lattice) and Apache-2.0 extension
+dictionaries from the Jasmine project.
+
+For the full text of the BSD-3-Clause and Apache License, Version 2.0, see
+`LICENSE` (distributed alongside this file) and `documents/credits_en.html`.
+
+Extension Dictionaries and Modification Notice (Apache-2.0 Section 4(b))
+------------------------------------------------------------------------
+
+The Japanese extension dictionaries in `src/data/dictionary_oss/`
+(`dictionary_jasmine_sudachi.txt` and `dictionary_jasmine_neologd.txt`) are
+modified and redistributed derivatives of the following upstream dictionaries,
+filtered, deduplicated, POS-mapped to Mozc `id.def`, and frequency-calibrated
+using the FineWeb-2 Japanese corpus:
+
+1. SudachiDict (Works Applications Co., Ltd., Apache License 2.0)
+   https://github.com/WorksApplications/SudachiDict
+   Modified from SudachiDict source lexicons into Mozc OSS dictionary format.
+
+   Inherited LEGAL notices from SudachiDict (Apache-2.0 Section 4(d)):
+
+   - SudachiDict (`small_lex.csv` / `matrix.def.zip`) contains a part of UniDic
+     (https://unidic.ninjal.ac.jp/).
+
+     Copyright (c) 2011-2013, The UniDic Consortium
+     All rights reserved.
+
+     Redistribution and use in source and binary forms, with or without
+     modification, are permitted provided that the following conditions are
+     met:
+
+      * Redistributions of source code must retain the above copyright
+        notice, this list of conditions and the following disclaimer.
+
+      * Redistributions in binary form must reproduce the above copyright
+        notice, this list of conditions and the following disclaimer in the
+        documentation and/or other materials provided with the
+        distribution.
+
+      * Neither the name of the UniDic Consortium nor the names of its
+        contributors may be used to endorse or promote products derived
+        from this software without specific prior written permission.
+
+     THIS SOFTWARE IS PROVIDED BY THE COPYRIGHT HOLDERS AND CONTRIBUTORS
+     "AS IS" AND ANY EXPRESS OR IMPLIED WARRANTIES, INCLUDING, BUT NOT
+     LIMITED TO, THE IMPLIED WARRANTIES OF MERCHANTABILITY AND FITNESS FOR
+     A PARTICULAR PURPOSE ARE DISCLAIMED. IN NO EVENT SHALL THE COPYRIGHT
+     OWNER OR CONTRIBUTORS BE LIABLE FOR ANY DIRECT, INDIRECT, INCIDENTAL,
+     SPECIAL, EXEMPLARY, OR CONSEQUENTIAL DAMAGES (INCLUDING, BUT NOT
+     LIMITED TO, PROCUREMENT OF SUBSTITUTE GOODS OR SERVICES; LOSS OF USE,
+     DATA, OR PROFITS; OR BUSINESS INTERRUPTION) HOWEVER CAUSED AND ON ANY
+     THEORY OF LIABILITY, WHETHER IN CONTRACT, STRICT LIABILITY, OR TORT
+     (INCLUDING NEGLIGENCE OR OTHERWISE) ARISING IN ANY WAY OUT OF THE USE
+     OF THIS SOFTWARE, EVEN IF ADVISED OF THE POSSIBILITY OF SUCH DAMAGE.
+
+2. mecab-ipadic-neologd upstream seed (Toshinori Sato / @overlast, Apache License 2.0)
+   https://github.com/neologd/mecab-ipadic-neologd
+   (SudachiDict also incorporates portions of mecab-unidic-neologd:
+   https://github.com/neologd/mecab-unidic-neologd)
+   Modified from upstream seed entries into Mozc OSS dictionary format.
+
+   Inherited COPYING notices from mecab-ipadic-neologd / mecab-unidic-neologd:
+
+   Copyright (C) 2015-2019 Toshinori Sato (@overlast)
+
+         https://github.com/neologd/mecab-ipadic-neologd
+
+       i. 本データは、株式会社はてなが提供するはてなキーワード一覧ファイル
+          中の表記、及び、読み仮名の大半を使用している。
+
+          はてなキーワード一覧ファイルの著作権は、株式会社はてなにある。
+
+          はてなキーワード一覧ファイルの使用条件に基づき、また、
+          データ使用の許可を頂いたことに対する感謝の意を込めて、
+          以下に株式会社はてなおよびはてなキーワードへの参照をURLで示す。
+
+          株式会社はてな : http://hatenacorp.jp/information/outline
+
+          はてなキーワード :
+          http://developer.hatena.ne.jp/ja/documents/keyword/misc/catalog
+
+      ii. 本データは、日本郵便株式会社が提供する郵便番号データ中の表記、
+          及び、読み仮名を使用している。
+
+          日本郵便株式会社は、郵便番号データに限っては著作権を主張しないと
+          述べている。
+
+          日本郵便株式会社の郵便番号データに対する感謝の意を込めて、
+          以下に日本郵便株式会社および郵便番号データへの参照をURLで示す。
+
+          日本郵便株式会社 :
+            http://www.post.japanpost.jp/about/profile.html
+
+          郵便番号データ :
+            http://www.post.japanpost.jp/zipcode/dl/readme.html
+
+     iii. 本データは、スナフキん氏が提供する日本全国駅名一覧中の表記、及び
+          読み仮名を使用している。
+
+          日本全国駅名一覧の著作権は、スナフキん氏にある。
+
+          スナフキん氏は 「このデータを利用されるのは自由ですが、その際に
+          不利益を被ったりした場合でも、スナフキんは一切責任は負えません
+          ことをご承知おき下さい」と述べている。
+
+          スナフキん氏に対する感謝の意を込めて、
+          以下に日本全国駅名一覧のコーナーへの参照をURLで示す。
+
+          日本全国駅名一覧のコーナー :
+            http://www5a.biglobe.ne.jp/~harako/data/station.htm
+
+      iv. 本データは、工藤拓氏が提供する人名(姓/名)エントリデータ中の、
+          漢字表記の姓・名とそれに対応する読み仮名を使用している。
+
+          人名(姓/名)エントリデータは被災者・安否不明者の人名の
+          表記揺れ対策として、Mozcの人名辞書を活用できるという
+          工藤氏の考えによって提供されている。
+
+          工藤氏に対する感謝の意を込めて、
+          以下にデータ本体と経緯が分かる情報への参照をURLで示す。
+
+          人名(姓/名)エントリデータ :
+            http://chasen.org/~taku/software/misc/personal_name.zip
+
+          上記データが提供されることになった経緯
+            http://togetter.com/li/111529
+
+       v. 本データは、Web上からクロールした大量の文書データから抽出した
+          表記とそれに対応する読み仮名のデータを含んでいる。
+
+          抽出した表記とそれに対応する読み仮名の組は、上記の i. から iv.
+          の言語資源の組み合わせによって得られる組のみを採録した。
+
+          Web 上に文書データを公開して下さっている皆様に感謝いたします。
+
+   Licensed under the Apache License, Version 2.0 (the "License");
+   you may not use this file except in compliance with the License.
+   You may obtain a copy of the License at
+
+         http://www.apache.org/licenses/LICENSE-2.0
+
+   Unless required by applicable law or agreed to in writing, software
+   distributed under the License is distributed on an "AS IS" BASIS,
+   WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+   See the License for the specific language governing permissions and
+   limitations under the License.
+
+Conversion Data Corpus Attribution (ODC-By v1.0)
+------------------------------------------------
+
+3. FineWeb-2 Japanese corpus (HuggingFaceFW)
+   https://huggingface.co/datasets/HuggingFaceFW/fineweb-2
+
+   Contains information from FineWeb-2, which is made available under the
+   Open Data Commons Attribution License (ODC-By) v1.0:
+   https://opendatacommons.org/licenses/by/1.0/
+
+   The extension dictionary frequency calibration and the downloadable
+   Jasmine conversion data packs (N-gram statistics and word2vec embeddings
+   distributed on Hugging Face at https://huggingface.co/pakutoma/jasmine-conversion)
+   are derived from FineWeb-2 under ODC-By v1.0.
+
+Qt 6 Runtime (LGPL v3 / GPL v3)
+-------------------------------
+
+Windows distributions dynamically link and redistribute Qt 6 runtime libraries
+(Qt6Core.dll, Qt6Gui.dll, Qt6Widgets.dll, qwindows.dll) under the GNU Lesser
+General Public License v3 (LGPL v3). Full copies of both the GNU LGPL v3 and
+the GNU GPL v3 are included in `documents/credits_en.html`.

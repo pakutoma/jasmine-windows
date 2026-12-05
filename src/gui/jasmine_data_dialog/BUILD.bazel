@@ -1,0 +1,93 @@
+load(
+    "//:build_defs.bzl",
+    "mozc_cc_binary",
+    "mozc_cc_library",
+    "mozc_cc_test",
+    "mozc_select",
+)
+load(
+    "//bazel:qt.bzl",
+    "mozc_cc_qt_library",
+    "mozc_qt_moc",
+    "mozc_qt_rcc",
+)
+
+package(default_visibility = ["//gui:__subpackages__"])
+
+mozc_cc_library(
+    name = "jasmine_downloader",
+    srcs = ["jasmine_downloader.cc"],
+    hdrs = ["jasmine_downloader.h"],
+    linkopts = mozc_select(
+        windows = [
+            "winhttp.lib",
+            "bcrypt.lib",
+        ],
+    ),
+    deps = [
+        "//client",
+        "//client:client_interface",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/status",
+        "@com_google_absl//absl/status:statusor",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+mozc_cc_test(
+    name = "jasmine_downloader_test",
+    srcs = ["jasmine_downloader_test.cc"],
+    deps = [
+        ":jasmine_downloader",
+        "//testing:gunit_main",
+    ],
+)
+
+mozc_qt_moc(
+    name = "moc_jasmine_data_dialog",
+    srcs = ["jasmine_data_dialog.h"],
+    outs = ["moc_jasmine_data_dialog.cc"],
+)
+
+mozc_qt_rcc(
+    name = "qrc_jasmine_data_dialog",
+    srcs = [
+        "//data/images:product_icon_32bpp-128.png",
+    ],
+    outs = ["qrc_jasmine_data_dialog.cc"],
+    qrc_file = "jasmine_data_dialog.qrc",
+    qrc_name = "qrc_jasmine_data_dialog",
+)
+
+mozc_cc_qt_library(
+    name = "jasmine_data_dialog",
+    srcs = [
+        "jasmine_data_dialog.cc",
+        "jasmine_data_dialog_libmain.cc",
+        ":moc_jasmine_data_dialog",
+        ":qrc_jasmine_data_dialog",
+    ],
+    hdrs = ["jasmine_data_dialog.h"],
+    deps = [
+        ":jasmine_downloader",
+        "//base:system_util",
+        "//gui/base:gui_base",
+        "//gui/base:singleton_window_helper",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/log",
+        "@com_google_absl//absl/strings",
+        "@com_google_absl//absl/strings:str_format",
+    ],
+)
+
+mozc_cc_binary(
+    name = "jasmine_downloader_cli",
+    srcs = ["jasmine_downloader_cli.cc"],
+    deps = [
+        ":jasmine_downloader",
+        "@com_google_absl//absl/flags:flag",
+        "@com_google_absl//absl/flags:parse",
+        "@com_google_absl//absl/strings",
+    ],
+)

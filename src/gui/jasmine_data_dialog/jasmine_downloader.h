@@ -1,0 +1,159 @@
+#ifndef MOZC_GUI_JASMINE_DATA_DIALOG_JASMINE_DOWNLOADER_H_
+#define MOZC_GUI_JASMINE_DATA_DIALOG_JASMINE_DOWNLOADER_H_
+
+#include <atomic>
+#include <cstdint>
+#include <functional>
+#include <optional>
+#include <string>
+#include <vector>
+
+#include "absl/status/status.h"
+#include "absl/status/statusor.h"
+#include "absl/strings/string_view.h"
+
+namespace mozc::gui::jasmine_data {
+
+// Metadata for a selectable Jasmine conversion data tier on Hugging Face.
+struct PackTierInfo {
+  std::string id;                // "1GB", "5GB", "10GB"
+  std::string label_ja;          // Japanese display name
+  std::string label_en;          // English display name
+  std::string description_ja;    // Japanese summary
+  std::string description_en;    // English summary
+  uint64_t approx_bytes = 0;     // Approximate total size in bytes
+  int approx_file_count = 0;     // Approximate number of files
+  bool recommended = false;      // Highlighted as recommended default
+};
+
+// Single file entry in a Hugging Face pack directory.
+struct PackFileEntry {
+  std::string filename;        // Relative single-segment file name (e.g. "w3.id.pef")
+  std::string expected_sha256; // Lowercase 64-hex SHA-256 digest
+  uint64_t size_bytes = 0;     // Size in bytes (0 if unknown before GET)
+};
+
+// Currently configured Jasmine paths from jasmine_paths.txt.
+struct InstalledConfig {
+  std::string config_file_path;
+  std::string data_dir;
+  std::string model_path;
+  std::string detected_tier;   // "1GB", "5GB", "10GB", or "" if custom
+  bool is_valid = false;       // Both meta.txt and model.txt exist
+};
+
+// Progress snapshot delivered to the UI callback during download/verification.
+struct DownloadProgress {
+  enum class Phase {
+    kFetchingManifest,
+    kCheckingExisting,
+    kDownloading,
+    kVerifying,
+    kApplying,
+    kCompleted,
+  };
+
+  Phase phase = Phase::kFetchingManifest;
+  int current_file_index = 0;  // 1-based while processing files
+  int total_files = 0;
+  std::string current_filename;
+  uint64_t bytes_completed = 0;
+  uint64_t bytes_total = 0;
+  double speed_bytes_per_sec = 0.0;
+};
+
+using ProgressCallback = std::function<void(const DownloadProgress&)>;
+
+// Default Hugging Face repository constants.
+inline constexpr absl::string_view kDefaultHfRepo = "pakutoma/jasmine-conversion";
+inline constexpr absl::string_view kDefaultHfBranch = "main";
+
+// Returns the three supported pack tiers (1GB, 5GB, 10GB).
+std::vector<PackTierInfo> GetSupportedTiers();
+
+// Returns the default root directory for downloaded packs:
+//   %LOCALAPPDATA%\Jasmine\packs
+std::string GetDefaultPacksRootDir();
+
+// Returns the jasmine_paths.txt path read by JasmineEngine:
+//   %LOCALAPPDATA%\Jasmine\kkc_b\jasmine_paths.txt
+std::string GetJasminePathsConfigPath();
+
+// Reads the currently configured Jasmine data paths and validates them.
+InstalledConfig ReadInstalledConfig(
+    absl::string_view config_path_override = "");
+
+// Writes jasmine_paths.txt atomically.
+absl::Status WriteInstalledConfig(
+    absl::string_view data_dir, absl::string_view model_path = "",
+    absl::string_view config_path_override = "");
+
+// Removes jasmine_paths.txt (disabling Jasmine conversion until configured).
+absl::Status ClearInstalledConfig(absl::string_view config_path_override = "");
+
+// Checks whether a complete pack appears present in `pack_dir`
+// (meta.txt, model.txt, and all files listed in SHA256SUMS.txt if present).
+bool IsPackDirectoryComplete(absl::string_view pack_dir);
+
+// Computes the total size (in bytes) of files directly inside `pack_dir`.
+uint64_t GetDirectoryFilesTotalBytes(absl::string_view pack_dir);
+
+// Returns free disk bytes available for `dir_path` (walks up to an existing
+// parent directory if `dir_path` does not exist yet).
+absl::StatusOr<uint64_t> GetAvailableDiskSpace(absl::string_view dir_path);
+
+// Parses a GNU sha256sum-style file ("<64-hex>  <filename>").
+// Rejects path traversal entries (containing '/', '\\', or "..").
+absl::StatusOr<std::vector<PackFileEntry>> ParseSha256Sums(
+    absl::string_view content);
+
+// Parses Hugging Face tree API JSON and maps basename -> byte size for files
+// under `<tier>/`.
+std::vector<std::pair<std::string, uint64_t>> ParseHfTreeSizes(
+    absl::string_view json_content, absl::string_view tier);
+
+// Computes lowercase hex SHA-256 of a local file. Checks `cancel_flag` between
+// chunks and returns absl::CancelledError if cancelled.
+absl::StatusOr<std::string> ComputeFileSha256(
+    absl::string_view file_path, const std::atomic<bool>* cancel_flag = nullptr);
+
+// Fetches SHA256SUMS.txt and Hugging Face API tree sizes for `tier`.
+absl::StatusOr<std::vector<PackFileEntry>> FetchPackManifest(
+    absl::string_view tier,
+    absl::string_view repo = kDefaultHfRepo,
+    absl::string_view branch = kDefaultHfBranch,
+    const std::atomic<bool>* cancel_flag = nullptr);
+
+// Downloads (with HTTP Range resume, retries, and SHA-256 verification) a
+// single file from `url` to `dest_file_path` (using `dest_file_path + ".part"`).
+absl::Status DownloadAndVerifyFile(
+    absl::string_view url, absl::string_view dest_file_path,
+    absl::string_view expected_sha256, uint64_t expected_size,
+    const std::atomic<bool>* cancel_flag,
+    const std::function<void(uint64_t delta_bytes)>& on_bytes_received);
+
+// Downloads all files for `tier` into `dest_dir`, verifies every SHA-256,
+// saves SHA256SUMS.txt, and reports progress via `on_progress`.
+// Partial files (`.part`) are preserved on cancellation so later runs resume.
+absl::Status DownloadPack(
+    absl::string_view tier, absl::string_view dest_dir,
+    const std::atomic<bool>* cancel_flag, ProgressCallback on_progress,
+    absl::string_view repo = kDefaultHfRepo,
+    absl::string_view branch = kDefaultHfBranch);
+
+// Signals jasmine_server.exe to shut down cleanly so the next conversion
+// starts fresh and loads the updated jasmine_paths.txt (also releases mmap
+// handles before deleting an active pack).
+bool ShutdownJasmineServer();
+
+// Removes a downloaded pack directory safely. If it is currently active in
+// jasmine_paths.txt, clears the config and shuts down the server first.
+absl::Status DeletePackDirectory(absl::string_view pack_dir,
+                                 absl::string_view config_path_override = "");
+
+// Formats byte counts into human-readable strings (e.g. "4.66 GB", "128.4 MB").
+std::string FormatBytes(uint64_t bytes);
+
+}  // namespace mozc::gui::jasmine_data
+
+#endif  // MOZC_GUI_JASMINE_DATA_DIALOG_JASMINE_DOWNLOADER_H_
