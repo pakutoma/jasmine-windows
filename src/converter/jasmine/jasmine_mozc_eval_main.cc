@@ -2,7 +2,7 @@
 // ImmutableConverter + full dictionary + rewriters) against the 4 Jasmine
 // benchmark datasets (natrand, fwajimee_homophones, ajimee, bench1000).
 //
-// Controls Jasmine via flags (or env vars in this testonly eval CLI):
+// Controls Jasmine via flags:
 //   --jasmine_data_dir=off            -> pure Mozc (baseline; verify jasmine=OFF)
 //   --jasmine_data_dir=<packed_dir>   -> Jasmine reranking enabled
 //   --jasmine_model_path=<model.txt>  -> override model file
@@ -11,7 +11,6 @@
 #include <chrono>
 #include <cstdint>
 #include <cstdio>
-#include <cstdlib>
 #include <fstream>
 #include <iostream>
 #include <memory>
@@ -53,11 +52,9 @@ ABSL_FLAG(bool, immutable_only, false,
 ABSL_FLAG(int32_t, max_conversion_candidates_size, 200,
           "Max conversion candidates per segment");
 ABSL_FLAG(std::string, jasmine_data_dir, "",
-          "Pack directory for Jasmine evaluation, or 'off' to disable "
-          "(falls back to JASMINE_DATA_DIR env var if unset)");
+          "Pack directory for Jasmine evaluation, or 'off' to disable");
 ABSL_FLAG(std::string, jasmine_model_path, "",
-          "Optional LightGBM model file override for Jasmine evaluation "
-          "(falls back to JASMINE_MODEL_PATH env var if unset)");
+          "Optional LightGBM model file override for Jasmine evaluation");
 
 namespace {
 
@@ -262,18 +259,8 @@ int main(int argc, char** argv) {
         absl::GetFlag(FLAGS_user_profile_dir));
   }
 
-  std::string jasmine_dir = absl::GetFlag(FLAGS_jasmine_data_dir);
-  if (jasmine_dir.empty()) {
-    if (const char* env_dir = std::getenv("JASMINE_DATA_DIR")) {
-      jasmine_dir = env_dir;
-    }
-  }
-  std::string jasmine_model = absl::GetFlag(FLAGS_jasmine_model_path);
-  if (jasmine_model.empty()) {
-    if (const char* env_model = std::getenv("JASMINE_MODEL_PATH")) {
-      jasmine_model = env_model;
-    }
-  }
+  const std::string jasmine_dir = absl::GetFlag(FLAGS_jasmine_data_dir);
+  const std::string jasmine_model = absl::GetFlag(FLAGS_jasmine_model_path);
   if (!jasmine_dir.empty()) {
     const std::string lower = absl::AsciiStrToLower(jasmine_dir);
     if (lower == "0" || lower == "off" || lower == "false" || lower == "none") {
