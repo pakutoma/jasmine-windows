@@ -147,16 +147,6 @@ bool VerifyPackFinalPathUnderLocalAppData(const std::wstring& wlocal,
                               static_cast<int>(expected.size()),
                               TRUE) == CSTR_EQUAL;
 }
-
-std::string NormalizePathSlashesLower(absl::string_view p) {
-  std::string out(p);
-  std::replace(out.begin(), out.end(), '\\', '/');
-  while (out.size() > 1 && out.back() == '/') {
-    if (out.size() == 3 && out[1] == ':') break;
-    out.pop_back();
-  }
-  return absl::AsciiStrToLower(out);
-}
 #endif  // _WIN32
 
 bool FileExistsUtf8(const std::string& path) {
@@ -177,21 +167,37 @@ std::string TailCodePoints(absl::string_view s, size_t max_cps) {
   return SliceCodePointsUtf8(cps, cps.size() - max_cps, max_cps);
 }
 
-bool ReadPathsConfig(const std::string& config_path, std::string* data_dir,
-                     std::string* model_path) {
-  std::ifstream ifs(fs::u8path(config_path));
-  if (!ifs.good()) return false;
+bool IsSupportedTier(absl::string_view tier) {
+  return tier == "1GB" || tier == "5GB" || tier == "10GB";
+}
+
+// Reads `tier={1GB,5GB,10GB}` from active_tier.txt. Path strings are never
+// read or accepted from configuration.
+std::string ReadActiveTier(const std::string& config_path) {
+  constexpr uint64_t kMaxConfigBytes = 4096;
+  std::error_code ec;
+  const fs::path p = fs::u8path(config_path);
+  if (!fs::is_regular_file(p, ec)) return {};
+  const auto sz = fs::file_size(p, ec);
+  if (ec || sz > kMaxConfigBytes) return {};
+
+  std::ifstream ifs(p);
+  if (!ifs.good()) return {};
+  std::string tier;
   std::string line;
   while (std::getline(ifs, line)) {
     absl::string_view sv = absl::StripAsciiWhitespace(line);
     if (sv.empty() || sv[0] == '#') continue;
-    if (absl::ConsumePrefix(&sv, "data_dir=")) {
-      *data_dir = std::string(absl::StripAsciiWhitespace(sv));
-    } else if (absl::ConsumePrefix(&sv, "model_path=")) {
-      *model_path = std::string(absl::StripAsciiWhitespace(sv));
+    if (absl::ConsumePrefix(&sv, "tier=")) {
+      absl::string_view val = absl::StripAsciiWhitespace(sv);
+      if (IsSupportedTier(val)) {
+        tier = std::string(val);
+      } else {
+        tier.clear();
+      }
     }
   }
-  return !data_dir->empty();
+  return tier;
 }
 
 bool IsCanceled(const std::atomic<bool>* cancel) {
@@ -323,29 +329,25 @@ bool JasmineEngine::LoadConfiguredData(const OverrideConfig& override_cfg,
 
 #ifdef _WIN32
   // Production Windows discovery: resolve LocalAppData via Win32 Known Folder
-  // API (never via environment variables) and restrict data loading strictly
-  // to `<LocalAppData>\Jasmine\packs\{1GB,5GB,10GB}` on a fixed local drive
-  // without reparse points.
+  // API (never via environment variables), read only the selected tier ID
+  // (`1GB` / `5GB` / `10GB`) from `active_tier.txt`, and load strictly from
+  // `<LocalAppData>\Jasmine\packs\<tier>` on a fixed local drive without
+  // reparse points.
   const std::wstring wlocal = GetKnownLocalAppDataWide();
   if (wlocal.empty() || !IsFixedLocalDrive(wlocal)) {
     LOG(WARNING) << "JasmineEngine: unable to resolve fixed LocalAppData path";
     return false;
   }
   if (!ContainsNoReparsePointChain(
-          wlocal, {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"})) {
+          wlocal, {L"Jasmine", L"kkc_b", L"active_tier.txt"})) {
     LOG(WARNING) << "JasmineEngine: refusing config path with reparse point";
     return false;
   }
   const std::string local_utf8 = WideToUtf8(wlocal);
   const std::string cfg_path =
-      JoinPath(local_utf8, "Jasmine\\kkc_b\\jasmine_paths.txt");
-  if (!FileExistsUtf8(cfg_path)) {
-    return false;
-  }
-
-  std::string configured_dir;
-  std::string ignored_model_path;
-  if (!ReadPathsConfig(cfg_path, &configured_dir, &ignored_model_path)) {
+      JoinPath(local_utf8, "Jasmine\\kkc_b\\active_tier.txt");
+  const std::string active_tier = ReadActiveTier(cfg_path);
+  if (active_tier.empty()) {
     return false;
   }
   if (IsCanceled(cancel)) {
@@ -353,23 +355,9 @@ bool JasmineEngine::LoadConfiguredData(const OverrideConfig& override_cfg,
     return false;
   }
 
-  const std::string configured_norm = NormalizePathSlashesLower(configured_dir);
-  std::wstring matched_tier;
-  std::wstring expected_dir_w;
-  for (const wchar_t* tier : {L"1GB", L"5GB", L"10GB"}) {
-    std::wstring candidate_w = wlocal + L"\\Jasmine\\packs\\" + tier;
-    if (configured_norm == NormalizePathSlashesLower(WideToUtf8(candidate_w))) {
-      matched_tier = tier;
-      expected_dir_w = std::move(candidate_w);
-      break;
-    }
-  }
-  if (matched_tier.empty()) {
-    LOG(WARNING) << "JasmineEngine: refusing data_dir outside allowed packs "
-                    "root: "
-                 << configured_dir;
-    return false;
-  }
+  const std::wstring matched_tier = Utf8ToWide(active_tier);
+  const std::wstring expected_dir_w =
+      wlocal + L"\\Jasmine\\packs\\" + matched_tier;
   if (!ContainsNoReparsePointChain(wlocal,
                                    {L"Jasmine", L"packs", matched_tier}) ||
       !VerifyPackFinalPathUnderLocalAppData(wlocal, matched_tier,
@@ -406,20 +394,19 @@ bool JasmineEngine::LoadConfiguredData(const OverrideConfig& override_cfg,
   if (home_env == nullptr || *home_env == '\0') {
     return false;
   }
-  const std::string dir = JoinPath(home_env, ".local/share/jasmine/kkc_b");
-  std::string resolved_dir = dir;
-  std::string resolved_model;
-  const std::string cfg_path = JoinPath(dir, "jasmine_paths.txt");
-  if (FileExistsUtf8(cfg_path)) {
-    ReadPathsConfig(cfg_path, &resolved_dir, &resolved_model);
+  const std::string cfg_path =
+      JoinPath(home_env, ".local/share/jasmine/kkc_b/active_tier.txt");
+  const std::string active_tier = ReadActiveTier(cfg_path);
+  if (active_tier.empty()) {
+    return false;
   }
   if (IsCanceled(cancel)) {
     LOG(INFO) << "JasmineEngine load canceled";
     return false;
   }
-  if (resolved_model.empty()) {
-    resolved_model = JoinPath(resolved_dir, "model.txt");
-  }
+  const std::string resolved_dir =
+      JoinPath(home_env, absl::StrCat(".local/share/jasmine/packs/", active_tier));
+  const std::string resolved_model = JoinPath(resolved_dir, "model.txt");
   const std::string meta_path = JoinPath(resolved_dir, "meta.txt");
   if (!FileExistsUtf8(meta_path) || !FileExistsUtf8(resolved_model)) {
     return false;

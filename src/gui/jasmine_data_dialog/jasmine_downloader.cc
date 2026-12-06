@@ -659,21 +659,22 @@ bool IsAllowedPackDirectory(absl::string_view pack_dir) {
 #endif
 }
 
-std::string GetJasminePathsConfigPath() {
+std::string GetActiveTierConfigPath() {
 #ifdef _WIN32
   std::string local = GetKnownLocalAppDataUtf8();
   if (!local.empty()) {
-    return JoinPath(local, "Jasmine\\kkc_b\\jasmine_paths.txt");
+    return JoinPath(local, "Jasmine\\kkc_b\\active_tier.txt");
   }
 #endif
   return {};
 }
 
-InstalledConfig ReadInstalledConfig(absl::string_view config_path_override) {
+InstalledConfig ReadInstalledConfig(absl::string_view config_path_override,
+                                    absl::string_view packs_root_override) {
   InstalledConfig cfg;
   const bool is_production_path = config_path_override.empty();
   cfg.config_file_path = is_production_path
-                             ? GetJasminePathsConfigPath()
+                             ? GetActiveTierConfigPath()
                              : std::string(config_path_override);
   if (cfg.config_file_path.empty()) {
     return cfg;
@@ -684,46 +685,61 @@ InstalledConfig ReadInstalledConfig(absl::string_view config_path_override) {
     std::string local = GetKnownLocalAppDataUtf8();
     if (local.empty() ||
         !ContainsNoReparsePointUnder(
-            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"})) {
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"active_tier.txt"})) {
       return cfg;
     }
   }
 #endif
 
-  std::ifstream ifs(fs::u8path(cfg.config_file_path));
+  constexpr uint64_t kMaxConfigBytes = 4096;
+  std::error_code ec;
+  fs::path cfg_fs_path = fs::u8path(cfg.config_file_path);
+  if (!fs::is_regular_file(cfg_fs_path, ec)) {
+    return cfg;
+  }
+  const auto cfg_size = fs::file_size(cfg_fs_path, ec);
+  if (ec || cfg_size > kMaxConfigBytes) {
+    return cfg;
+  }
+
+  std::ifstream ifs(cfg_fs_path);
   if (!ifs.good()) {
     return cfg;
   }
 
+  std::string tier;
   std::string line;
   while (std::getline(ifs, line)) {
     absl::string_view sv = absl::StripAsciiWhitespace(line);
     if (sv.empty() || sv[0] == '#') continue;
-    if (absl::ConsumePrefix(&sv, "data_dir=")) {
-      cfg.data_dir = std::string(absl::StripAsciiWhitespace(sv));
-    } else if (absl::ConsumePrefix(&sv, "model_path=")) {
-      cfg.model_path = std::string(absl::StripAsciiWhitespace(sv));
+    if (absl::ConsumePrefix(&sv, "tier=")) {
+      absl::string_view val = absl::StripAsciiWhitespace(sv);
+      if (IsSupportedTierId(val)) {
+        tier = std::string(val);
+      } else {
+        tier.clear();
+      }
     }
   }
 
-  if (cfg.data_dir.empty()) {
+  if (tier.empty()) {
     return cfg;
   }
 
-  if (is_production_path) {
-    if (!IsAllowedPackDirectory(cfg.data_dir)) {
-      cfg.data_dir.clear();
-      cfg.model_path.clear();
-      return cfg;
-    }
-    // Always pin model_path inside the fixed pack directory.
-    cfg.model_path = JoinPath(cfg.data_dir, "model.txt");
-  } else if (cfg.model_path.empty()) {
-    cfg.model_path = JoinPath(cfg.data_dir, "model.txt");
+  std::string pack_dir = packs_root_override.empty()
+                             ? GetPackDirForTier(tier)
+                             : JoinPath(packs_root_override, tier);
+  if (pack_dir.empty()) {
+    return cfg;
   }
-  cfg.detected_tier = DetectTierFromPath(cfg.data_dir);
+  if (packs_root_override.empty() && !IsAllowedPackDirectory(pack_dir)) {
+    return cfg;
+  }
 
-  std::error_code ec;
+  cfg.detected_tier = tier;
+  cfg.data_dir = std::move(pack_dir);
+  cfg.model_path = JoinPath(cfg.data_dir, "model.txt");
+
   fs::path meta_path = fs::u8path(JoinPath(cfg.data_dir, "meta.txt"));
   bool has_meta = fs::is_regular_file(meta_path, ec) && IsPackV2MetaFile(meta_path);
   bool has_model = fs::is_regular_file(fs::u8path(cfg.model_path), ec);
@@ -731,40 +747,32 @@ InstalledConfig ReadInstalledConfig(absl::string_view config_path_override) {
   return cfg;
 }
 
-absl::Status WriteInstalledConfig(absl::string_view data_dir,
-                                  absl::string_view model_path,
-                                  absl::string_view config_path_override) {
-  if (data_dir.empty()) {
-    return absl::InvalidArgumentError("data_dir must not be empty");
+absl::Status WriteActiveTierConfig(absl::string_view tier,
+                                   absl::string_view config_path_override) {
+  if (!IsSupportedTierId(tier)) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Unsupported pack tier: ", tier));
   }
   const bool is_production_path = config_path_override.empty();
-  if (is_production_path && !IsAllowedPackDirectory(data_dir)) {
-    return absl::PermissionDeniedError(
-        absl::StrCat("Pack directory is outside the allowed location: ",
-                     data_dir));
-  }
   std::string cfg_path = is_production_path
-                             ? GetJasminePathsConfigPath()
+                             ? GetActiveTierConfigPath()
                              : std::string(config_path_override);
   if (cfg_path.empty()) {
     return absl::InternalError("Unable to resolve LocalAppData path");
   }
-  std::string resolved_model =
-      (is_production_path || model_path.empty())
-          ? JoinPath(data_dir, "model.txt")
-          : std::string(model_path);
 
 #ifdef _WIN32
   if (is_production_path) {
     std::string local = GetKnownLocalAppDataUtf8();
     if (local.empty() ||
+        !IsFixedLocalDrive(Utf8ToWide(local)) ||
         !ContainsNoReparsePointUnder(
-            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"}) ||
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"active_tier.txt"}) ||
         !ContainsNoReparsePointUnder(
             Utf8ToWide(local),
-            {L"Jasmine", L"kkc_b", L"jasmine_paths.txt.tmp"})) {
+            {L"Jasmine", L"kkc_b", L"active_tier.txt.tmp"})) {
       return absl::PermissionDeniedError(
-          "Refusing to write config through a reparse point");
+          "Refusing to write config through a reparse point or non-fixed drive");
     }
   }
 #endif
@@ -786,11 +794,10 @@ absl::Status WriteInstalledConfig(absl::string_view data_dir,
       return absl::PermissionDeniedError(
           absl::StrCat("Failed to open temp config file: ", tmp_path));
     }
-    ofs << "data_dir=" << data_dir << "\n";
-    ofs << "model_path=" << resolved_model << "\n";
+    ofs << "tier=" << tier << "\n";
     ofs.flush();
     if (!ofs.good()) {
-      return absl::InternalError("Failed to write jasmine_paths.txt");
+      return absl::InternalError("Failed to write active_tier.txt");
     }
   }
 
@@ -798,7 +805,7 @@ absl::Status WriteInstalledConfig(absl::string_view data_dir,
   if (!MoveFileExW(Utf8ToWide(tmp_path).c_str(), Utf8ToWide(cfg_path).c_str(),
                    MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
     return absl::InternalError(absl::StrCat(
-        "Failed to replace jasmine_paths.txt: ", FormatWinError(GetLastError())));
+        "Failed to replace active_tier.txt: ", FormatWinError(GetLastError())));
   }
 #else
   fs::rename(fs::u8path(tmp_path), p, ec);
@@ -812,7 +819,7 @@ absl::Status WriteInstalledConfig(absl::string_view data_dir,
 absl::Status ClearInstalledConfig(absl::string_view config_path_override) {
   const bool is_production_path = config_path_override.empty();
   std::string cfg_path = is_production_path
-                             ? GetJasminePathsConfigPath()
+                             ? GetActiveTierConfigPath()
                              : std::string(config_path_override);
   if (cfg_path.empty()) {
     return absl::InternalError("Unable to resolve LocalAppData path");
@@ -822,7 +829,7 @@ absl::Status ClearInstalledConfig(absl::string_view config_path_override) {
     std::string local = GetKnownLocalAppDataUtf8();
     if (local.empty() ||
         !ContainsNoReparsePointUnder(
-            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"})) {
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"active_tier.txt"})) {
       return absl::PermissionDeniedError(
           "Refusing to remove config through a reparse point");
     }
@@ -1627,26 +1634,37 @@ bool ShutdownJasmineServer() {
   return ok;
 }
 
-absl::Status DeletePackDirectory(absl::string_view pack_dir,
-                                 absl::string_view config_path_override) {
-  if (pack_dir.empty()) {
-    return absl::InvalidArgumentError("pack_dir is empty");
+absl::Status DeletePackForTier(absl::string_view tier,
+                               absl::string_view config_path_override,
+                               absl::string_view packs_root_override) {
+  if (!IsSupportedTierId(tier)) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("Unsupported pack tier: ", tier));
   }
-  if (config_path_override.empty() && !IsAllowedPackDirectory(pack_dir)) {
+  std::string pack_dir = packs_root_override.empty()
+                             ? GetPackDirForTier(tier)
+                             : JoinPath(packs_root_override, tier);
+  if (pack_dir.empty()) {
+    return absl::InternalError("Unable to resolve LocalAppData path");
+  }
+  if (packs_root_override.empty() && !IsAllowedPackDirectory(pack_dir)) {
     return absl::PermissionDeniedError(absl::StrCat(
         "Refusing to delete pack directory outside allowed location: ",
         pack_dir));
   }
-  InstalledConfig cur = ReadInstalledConfig(config_path_override);
-  if (!cur.data_dir.empty() && PathsEqualCaseInsensitive(cur.data_dir, pack_dir)) {
+  InstalledConfig cur =
+      ReadInstalledConfig(config_path_override, packs_root_override);
+  if (cur.detected_tier == tier) {
     if (auto st = ClearInstalledConfig(config_path_override); !st.ok()) {
       return st;
     }
-    ShutdownJasmineServer();
+    if (config_path_override.empty()) {
+      ShutdownJasmineServer();
+    }
   }
 
   std::error_code ec;
-  fs::remove_all(fs::u8path(std::string(pack_dir)), ec);
+  fs::remove_all(fs::u8path(pack_dir), ec);
   if (ec) {
     return absl::PermissionDeniedError(absl::StrCat(
         "Failed to remove pack directory ", pack_dir, ": ", ec.message()));

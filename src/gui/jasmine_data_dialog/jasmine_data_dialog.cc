@@ -270,10 +270,7 @@ std::string JasmineDataDialog::SelectedPackDir() const {
 void JasmineDataDialog::RefreshStatus() {
   InstalledConfig cur = ReadInstalledConfig();
   if (cur.is_valid) {
-    QString tier_disp =
-        cur.detected_tier.empty()
-            ? Tr("カスタム", "Custom")
-            : QString::fromUtf8(cur.detected_tier.c_str());
+    QString tier_disp = QString::fromUtf8(cur.detected_tier.c_str());
     status_banner_label_->setText(
         Tr("現在の設定: %1 パック適用中\nフォルダ: %2",
            "Active pack: %1\nFolder: %2")
@@ -288,11 +285,7 @@ void JasmineDataDialog::RefreshStatus() {
   for (size_t i = 0; i < tiers_.size(); ++i) {
     std::string pdir = JoinWinPath(base_dir, tiers_[i].id);
     bool complete = IsPackDirectoryComplete(pdir, tiers_[i].id);
-    bool active =
-        cur.is_valid &&
-        QString::fromUtf8(cur.data_dir.c_str())
-                .compare(QString::fromUtf8(pdir.c_str()), Qt::CaseInsensitive) ==
-            0;
+    bool active = cur.is_valid && cur.detected_tier == tiers_[i].id;
     if (active) {
       tier_badge_labels_[i]->setText(Tr("[現在適用中]", "[Active]"));
     } else if (complete) {
@@ -395,7 +388,7 @@ void JasmineDataDialog::OnStartOrApplyClicked() {
         QMessageBox::Yes);
     if (reply == QMessageBox::Cancel) return;
     if (reply == QMessageBox::Yes) {
-      auto st = WriteInstalledConfig(target_dir);
+      auto st = WriteActiveTierConfig(tier);
       if (!st.ok()) {
         QMessageBox::critical(
             this, Tr("設定エラー", "Configuration Error"),
@@ -463,7 +456,7 @@ void JasmineDataDialog::StartDownloadWorker(const std::string& tier_id,
           this, [this, applying]() { OnWorkerProgress(applying); },
           Qt::QueuedConnection);
 
-      status = WriteInstalledConfig(target_dir);
+      status = WriteActiveTierConfig(tier_id);
       if (status.ok()) {
         ShutdownJasmineServer();
       }
@@ -625,7 +618,7 @@ void JasmineDataDialog::OnDeletePackClicked() {
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (reply != QMessageBox::Yes) return;
 
-  auto st = DeletePackDirectory(pdir);
+  auto st = DeletePackForTier(tier);
   if (!st.ok()) {
     QMessageBox::critical(this, Tr("削除エラー", "Delete Error"),
                           QString::fromUtf8(st.ToString().c_str()));

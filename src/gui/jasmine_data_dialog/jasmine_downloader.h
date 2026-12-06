@@ -33,13 +33,13 @@ struct PackFileEntry {
   uint64_t size_bytes = 0;     // Size in bytes (0 if unknown before GET)
 };
 
-// Currently configured Jasmine paths from jasmine_paths.txt.
+// Currently configured Jasmine pack from active_tier.txt.
 struct InstalledConfig {
   std::string config_file_path;
   std::string data_dir;
   std::string model_path;
-  std::string detected_tier;   // "1GB", "5GB", "10GB", or "" if custom
-  bool is_valid = false;       // Both meta.txt and model.txt exist
+  std::string detected_tier;   // "1GB", "5GB", "10GB", or "" if unset
+  bool is_valid = false;       // Both meta.txt (v2) and model.txt exist
 };
 
 // Progress snapshot delivered to the UI callback during download/verification.
@@ -94,20 +94,22 @@ std::string GetPackDirForTier(absl::string_view tier);
 // (`<LocalAppData>\Jasmine\packs\{1GB,5GB,10GB}`) without reparse points.
 bool IsAllowedPackDirectory(absl::string_view pack_dir);
 
-// Returns the jasmine_paths.txt path read by JasmineEngine:
-//   %LOCALAPPDATA%\Jasmine\kkc_b\jasmine_paths.txt
-std::string GetJasminePathsConfigPath();
+// Returns the active_tier.txt path read by JasmineEngine:
+//   %LOCALAPPDATA%\Jasmine\kkc_b\active_tier.txt
+std::string GetActiveTierConfigPath();
 
-// Reads the currently configured Jasmine data paths and validates them.
+// Reads the currently configured Jasmine pack tier (`1GB`, `5GB`, `10GB`) and
+// validates that the pack exists under the fixed packs root.
 InstalledConfig ReadInstalledConfig(
-    absl::string_view config_path_override = "");
+    absl::string_view config_path_override = "",
+    absl::string_view packs_root_override = "");
 
-// Writes jasmine_paths.txt atomically.
-absl::Status WriteInstalledConfig(
-    absl::string_view data_dir, absl::string_view model_path = "",
-    absl::string_view config_path_override = "");
+// Writes `tier=<tier>` to active_tier.txt atomically. Rejects unsupported tier
+// IDs (paths are never stored in configuration).
+absl::Status WriteActiveTierConfig(
+    absl::string_view tier, absl::string_view config_path_override = "");
 
-// Removes jasmine_paths.txt (disabling Jasmine conversion until configured).
+// Removes active_tier.txt (disabling Jasmine conversion until configured).
 absl::Status ClearInstalledConfig(absl::string_view config_path_override = "");
 
 // Checks whether a complete pack is present in `pack_dir`:
@@ -169,14 +171,16 @@ absl::Status DownloadPack(
     absl::string_view branch = kDefaultHfBranch);
 
 // Signals jasmine_server.exe to shut down cleanly so the next conversion
-// starts fresh and loads the updated jasmine_paths.txt (also releases mmap
+// starts fresh and loads the updated active_tier.txt (also releases mmap
 // handles before deleting an active pack).
 bool ShutdownJasmineServer();
 
-// Removes a downloaded pack directory safely. If it is currently active in
-// jasmine_paths.txt, clears the config and shuts down the server first.
-absl::Status DeletePackDirectory(absl::string_view pack_dir,
-                                 absl::string_view config_path_override = "");
+// Removes a downloaded pack directory for a supported tier (`1GB`, `5GB`,
+// `10GB`). If that tier is currently active in active_tier.txt, clears the
+// config and shuts down the server first.
+absl::Status DeletePackForTier(absl::string_view tier,
+                               absl::string_view config_path_override = "",
+                               absl::string_view packs_root_override = "");
 
 // Formats byte counts into human-readable strings (e.g. "4.66 GB", "128.4 MB").
 std::string FormatBytes(uint64_t bytes);

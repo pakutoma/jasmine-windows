@@ -11,7 +11,7 @@
 
 ABSL_FLAG(std::string, tier, "5GB", "Pack tier to download (1GB, 5GB, 10GB)");
 ABSL_FLAG(std::string, dest_dir, "", "Destination directory (defaults to packs/<tier>)");
-ABSL_FLAG(bool, apply, false, "Write jasmine_paths.txt and restart server on success");
+ABSL_FLAG(bool, apply, false, "Write active_tier.txt and restart server on success");
 ABSL_FLAG(bool, smoke_test, false,
           "Live Hugging Face smoke test: fetch manifest + download small LFS "
           "file with HTTP Range resume and SHA-256 verification");
@@ -154,9 +154,9 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   if (absl::GetFlag(FLAGS_apply)) {
-    st = jd::WriteInstalledConfig(dest);
+    st = jd::WriteActiveTierConfig(tier);
     if (!st.ok()) {
-      std::cerr << "WriteInstalledConfig failed: " << st << "\n";
+      std::cerr << "WriteActiveTierConfig failed: " << st << "\n";
       return 1;
     }
     jd::ShutdownJasmineServer();

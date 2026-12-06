@@ -130,41 +130,57 @@ TEST(JasmineDownloaderTest, AllowedPackDirectoryRestrictsLocations) {
   EXPECT_FALSE(IsAllowedPackDirectory(root + "\\2GB"));
   EXPECT_FALSE(IsAllowedPackDirectory(root + "\\5GB\\..\\1GB"));
 
-  // Production WriteInstalledConfig and DeletePackDirectory must reject
-  // paths outside the fixed packs root before touching disk.
+  // Production WriteActiveTierConfig and DeletePackForTier must reject
+  // arbitrary paths or unsupported tier names before touching disk.
   ScopedTempDir arbitrary("outside");
-  auto w_st = WriteInstalledConfig(arbitrary.path());
-  EXPECT_TRUE(absl::IsPermissionDenied(w_st)) << w_st;
-  auto d_st = DeletePackDirectory(arbitrary.path());
-  EXPECT_TRUE(absl::IsPermissionDenied(d_st)) << d_st;
+  auto w_st = WriteActiveTierConfig(arbitrary.path());
+  EXPECT_TRUE(absl::IsInvalidArgument(w_st)) << w_st;
+  EXPECT_TRUE(absl::IsInvalidArgument(WriteActiveTierConfig("2GB")));
+  EXPECT_TRUE(absl::IsInvalidArgument(WriteActiveTierConfig("../5GB")));
+  auto d_st = DeletePackForTier(arbitrary.path());
+  EXPECT_TRUE(absl::IsInvalidArgument(d_st)) << d_st;
   EXPECT_TRUE(fs::exists(arbitrary.fs_path()));
 #endif
 }
 
 TEST(JasmineDownloaderTest, ConfigReadWriteAndPackCompleteness) {
   ScopedTempDir tmp("cfg");
-  fs::path pack_dir = tmp.fs_path() / "5GB";
+  fs::path packs_root = tmp.fs_path() / "packs";
+  fs::path pack_dir = packs_root / "5GB";
   fs::create_directories(pack_dir);
   {
     std::ofstream(pack_dir / "meta.txt") << "pack_version=2\n";
     std::ofstream(pack_dir / "model.txt") << "tree\n";
   }
 
+  auto root_u8 = packs_root.u8string();
+  std::string root_str(reinterpret_cast<const char*>(root_u8.data()),
+                       root_u8.size());
   auto pack_u8 = pack_dir.u8string();
   std::string pack_str(reinterpret_cast<const char*>(pack_u8.data()),
                        pack_u8.size());
-  auto cfg_u8 = (tmp.fs_path() / "jasmine_paths.txt").u8string();
+  auto cfg_u8 = (tmp.fs_path() / "active_tier.txt").u8string();
   std::string cfg_str(reinterpret_cast<const char*>(cfg_u8.data()),
                       cfg_u8.size());
 
-  ASSERT_TRUE(WriteInstalledConfig(pack_str, "", cfg_str).ok());
-  InstalledConfig cfg = ReadInstalledConfig(cfg_str);
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
+  InstalledConfig cfg = ReadInstalledConfig(cfg_str, root_str);
   EXPECT_TRUE(cfg.is_valid);
   EXPECT_EQ(cfg.detected_tier, "5GB");
   // Without SHA256SUMS.txt, pack is not considered complete.
   EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", false));
 
-  // Add synthetic SHA256SUMS.txt matching meta.txt and model.txt presence.
+  // Legacy path-based config entries must not be accepted.
+  {
+    std::ofstream(tmp.fs_path() / "active_tier.txt", std::ios::trunc)
+        << "data_dir=" << pack_str << "\n"
+        << "model_path=" << pack_str << "\\model.txt\n";
+  }
+  EXPECT_FALSE(ReadInstalledConfig(cfg_str, root_str).is_valid);
+  EXPECT_TRUE(ReadInstalledConfig(cfg_str, root_str).detected_tier.empty());
+
+  // Restore tier-only config and add synthetic SHA256SUMS.txt.
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
   {
     std::ofstream(pack_dir / "SHA256SUMS.txt", std::ios::binary)
         << "7095f5b04d51245b52f87823a0bd69b7440890ba0610b90d9458759f11a44332  "
@@ -178,16 +194,21 @@ TEST(JasmineDownloaderTest, ConfigReadWriteAndPackCompleteness) {
   EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", true));
 
   ASSERT_TRUE(ClearInstalledConfig(cfg_str).ok());
-  InstalledConfig cleared = ReadInstalledConfig(cfg_str);
+  InstalledConfig cleared = ReadInstalledConfig(cfg_str, root_str);
   EXPECT_FALSE(cleared.is_valid);
 
   // Pack v1 meta.txt (without pack_version=2) must be treated as invalid.
   {
     std::ofstream(pack_dir / "meta.txt", std::ios::trunc) << "V=1000\n";
   }
-  ASSERT_TRUE(WriteInstalledConfig(pack_str, "", cfg_str).ok());
-  EXPECT_FALSE(ReadInstalledConfig(cfg_str).is_valid);
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
+  EXPECT_FALSE(ReadInstalledConfig(cfg_str, root_str).is_valid);
   EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", false));
+
+  // DeletePackForTier clears active config and deletes the pack directory.
+  ASSERT_TRUE(DeletePackForTier("5GB", cfg_str, root_str).ok());
+  EXPECT_FALSE(fs::exists(pack_dir));
+  EXPECT_FALSE(fs::exists(tmp.fs_path() / "active_tier.txt"));
 }
 
 TEST(JasmineDownloaderTest, FormatBytesReadable) {
