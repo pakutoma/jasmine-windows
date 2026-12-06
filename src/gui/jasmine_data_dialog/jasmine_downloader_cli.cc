@@ -58,8 +58,9 @@ int RunSmokeTest() {
 
   // 1) Download non-LFS file (meta.txt)
   std::string meta_dest = to_utf8(tmp / "meta.txt");
-  std::string meta_url =
-      "https://huggingface.co/pakutoma/jasmine-conversion/resolve/main/1GB/meta.txt";
+  std::string meta_url = absl::StrCat(
+      "https://huggingface.co/", jd::kDefaultHfRepo, "/resolve/",
+      jd::kDefaultHfRevision, "/1GB/meta.txt");
   auto st = jd::DownloadAndVerifyFile(meta_url, meta_dest,
                                       meta_entry->expected_sha256,
                                       meta_entry->size_bytes, nullptr, nullptr);
@@ -73,8 +74,9 @@ int RunSmokeTest() {
 
   // 2) Download LFS/Xet-redirected file (c1.cnt, ~351 KB)
   std::string cnt_dest = to_utf8(tmp / "c1.cnt");
-  std::string cnt_url =
-      "https://huggingface.co/pakutoma/jasmine-conversion/resolve/main/1GB/c1.cnt";
+  std::string cnt_url = absl::StrCat(
+      "https://huggingface.co/", jd::kDefaultHfRepo, "/resolve/",
+      jd::kDefaultHfRevision, "/1GB/c1.cnt");
   st = jd::DownloadAndVerifyFile(cnt_url, cnt_dest, lfs_entry->expected_sha256,
                                  lfs_entry->size_bytes, nullptr, nullptr);
   if (!st.ok()) {

@@ -1,4 +1,4 @@
-load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test")
+load("//:build_defs.bzl", "mozc_cc_binary", "mozc_cc_library", "mozc_cc_test", "mozc_select")
 
 package(default_visibility = ["//:__subpackages__"])
 
@@ -59,6 +59,12 @@ mozc_cc_library(
     name = "jasmine_engine",
     srcs = ["jasmine_engine.cc"],
     hdrs = ["jasmine_engine.h"],
+    linkopts = mozc_select(
+        windows = [
+            "shell32.lib",
+            "ole32.lib",
+        ],
+    ),
     deps = [
         ":jasmine_reranker",
         ":jasmine_tables",
@@ -77,10 +83,6 @@ mozc_cc_library(
 mozc_cc_test(
     name = "jasmine_tables_test",
     srcs = ["jasmine_tables_test.cc"],
-    env = {
-        "JASMINE_DATA_DIR": ".",
-        "JASMINE_MODEL_PATH": "model.txt",
-    },
     deps = [
         ":jasmine_engine",
         ":jasmine_reranker",

@@ -35,9 +35,14 @@
 #endif
 #include <windows.h>
 #include <bcrypt.h>
+#include <knownfolders.h>
+#include <objbase.h>
+#include <shlobj.h>
 #include <winhttp.h>
 #pragma comment(lib, "winhttp.lib")
 #pragma comment(lib, "bcrypt.lib")
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 #endif
 
 namespace mozc::gui::jasmine_data {
@@ -47,9 +52,18 @@ namespace fs = std::filesystem;
 
 constexpr size_t kDownloadChunkBytes = 256 * 1024;  // 256 KiB
 constexpr size_t kHashChunkBytes = 1024 * 1024;     // 1 MiB
+constexpr uint64_t kMaxHttpTextResponseBytes = 16ULL * 1024 * 1024;  // 16 MiB
 constexpr uint64_t kDiskMarginBytes = 100ULL * 1024 * 1024;  // 100 MiB safety
 constexpr int kMaxRedirects = 10;
 constexpr int kMaxFileRetries = 3;
+
+// Pinned SHA-256 digests of `<tier>/SHA256SUMS.txt` at `kDefaultHfRevision`.
+constexpr absl::string_view kPinnedManifestSha256_1GB =
+    "2411c5fea8925f728b2a95476aaa8c64c02eb4f6ab219baa6ca4be710d3cedbd";
+constexpr absl::string_view kPinnedManifestSha256_5GB =
+    "1a356279a04b6ca982a0134baa607fe2f3e3327c72fbae842d5b8361a1ad3db5";
+constexpr absl::string_view kPinnedManifestSha256_10GB =
+    "f14cd2aa929d94cf0c45e4e0832f5c7a040b660710bbda36b5bb6373b261b559";
 
 bool IsCancelled(const std::atomic<bool>* cancel_flag) {
   return cancel_flag != nullptr &&
@@ -81,14 +95,51 @@ std::string WideToUtf8(std::wstring_view wide) {
   return out;
 }
 
-std::string GetEnvUtf8(const wchar_t* name) {
-  DWORD n = GetEnvironmentVariableW(name, nullptr, 0);
-  if (n == 0) return {};
-  std::wstring buf(n, L'\0');
-  DWORD got = GetEnvironmentVariableW(name, buf.data(), n);
-  if (got == 0) return {};
-  buf.resize(got);
-  return WideToUtf8(buf);
+std::string GetKnownLocalAppDataUtf8() {
+  wchar_t* raw_path = nullptr;
+  HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw_path);
+  if (FAILED(hr) || raw_path == nullptr) {
+    if (raw_path != nullptr) CoTaskMemFree(raw_path);
+    return {};
+  }
+  std::wstring wpath(raw_path);
+  CoTaskMemFree(raw_path);
+  return WideToUtf8(wpath);
+}
+
+bool HasReparsePointAttribute(const std::wstring& wpath) {
+  DWORD attrs = GetFileAttributesW(wpath.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    // Missing path is not a reparse point; callers check existence separately.
+    return false;
+  }
+  return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool IsFixedLocalDrive(const std::wstring& wpath) {
+  if (wpath.size() < 3 || wpath[1] != L':' ||
+      (wpath[2] != L'\\' && wpath[2] != L'/')) {
+    return false;
+  }
+  std::wstring root;
+  root.push_back(wpath[0]);
+  root.append(L":\\");
+  return GetDriveTypeW(root.c_str()) == DRIVE_FIXED;
+}
+
+bool ContainsNoReparsePointUnder(const std::wstring& base_dir,
+                                 const std::vector<std::wstring>& rel_parts) {
+  std::wstring cur = base_dir;
+  while (!cur.empty() && (cur.back() == L'\\' || cur.back() == L'/')) {
+    cur.pop_back();
+  }
+  if (HasReparsePointAttribute(cur)) return false;
+  for (const auto& part : rel_parts) {
+    cur += L"\\" + part;
+    if (HasReparsePointAttribute(cur)) return false;
+  }
+  return true;
 }
 
 std::string FormatWinError(DWORD err) {
@@ -346,8 +397,14 @@ absl::StatusOr<std::string> HttpGetToString(
         absl::StrCat("HTTP ", resp.status_code, " for ", url));
   }
 
+  if (resp.has_content_length &&
+      resp.content_length > kMaxHttpTextResponseBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("HTTP response exceeds maximum allowed size for ", url));
+  }
+
   std::string body;
-  if (resp.has_content_length && resp.content_length < 64ULL * 1024 * 1024) {
+  if (resp.has_content_length) {
     body.reserve(static_cast<size_t>(resp.content_length));
   }
   std::vector<char> buf(64 * 1024);
@@ -362,6 +419,10 @@ absl::StatusOr<std::string> HttpGetToString(
           "WinHttpReadData failed: ", FormatWinError(GetLastError())));
     }
     if (bytes_read == 0) break;
+    if (bytes_read > kMaxHttpTextResponseBytes - body.size()) {
+      return absl::ResourceExhaustedError(
+          absl::StrCat("HTTP response exceeds maximum allowed size for ", url));
+    }
     body.append(buf.data(), bytes_read);
   }
   return body;
@@ -548,31 +609,86 @@ std::vector<PackTierInfo> GetSupportedTiers() {
   };
 }
 
+bool IsSupportedTierId(absl::string_view tier) {
+  return tier == "1GB" || tier == "5GB" || tier == "10GB";
+}
+
+std::optional<absl::string_view> GetPinnedManifestSha256(
+    absl::string_view tier) {
+  if (tier == "1GB") return kPinnedManifestSha256_1GB;
+  if (tier == "5GB") return kPinnedManifestSha256_5GB;
+  if (tier == "10GB") return kPinnedManifestSha256_10GB;
+  return std::nullopt;
+}
+
 std::string GetDefaultPacksRootDir() {
 #ifdef _WIN32
-  std::string local = GetEnvUtf8(L"LOCALAPPDATA");
+  std::string local = GetKnownLocalAppDataUtf8();
   if (!local.empty()) {
     return JoinPath(local, "Jasmine\\packs");
   }
 #endif
-  return "Jasmine\\packs";
+  return {};
+}
+
+std::string GetPackDirForTier(absl::string_view tier) {
+  if (!IsSupportedTierId(tier)) return {};
+  std::string root = GetDefaultPacksRootDir();
+  if (root.empty()) return {};
+  return JoinPath(root, tier);
+}
+
+bool IsAllowedPackDirectory(absl::string_view pack_dir) {
+  if (pack_dir.empty()) return false;
+#ifdef _WIN32
+  std::string local = GetKnownLocalAppDataUtf8();
+  if (local.empty()) return false;
+  std::wstring wlocal = Utf8ToWide(local);
+  if (!IsFixedLocalDrive(wlocal)) return false;
+
+  for (absl::string_view tier : {"1GB", "5GB", "10GB"}) {
+    std::string expected = JoinPath(JoinPath(local, "Jasmine\\packs"), tier);
+    if (PathsEqualCaseInsensitive(pack_dir, expected)) {
+      return ContainsNoReparsePointUnder(
+          wlocal, {L"Jasmine", L"packs", Utf8ToWide(tier)});
+    }
+  }
+  return false;
+#else
+  return false;
+#endif
 }
 
 std::string GetJasminePathsConfigPath() {
 #ifdef _WIN32
-  std::string local = GetEnvUtf8(L"LOCALAPPDATA");
+  std::string local = GetKnownLocalAppDataUtf8();
   if (!local.empty()) {
     return JoinPath(local, "Jasmine\\kkc_b\\jasmine_paths.txt");
   }
 #endif
-  return "Jasmine\\kkc_b\\jasmine_paths.txt";
+  return {};
 }
 
 InstalledConfig ReadInstalledConfig(absl::string_view config_path_override) {
   InstalledConfig cfg;
-  cfg.config_file_path = config_path_override.empty()
+  const bool is_production_path = config_path_override.empty();
+  cfg.config_file_path = is_production_path
                              ? GetJasminePathsConfigPath()
                              : std::string(config_path_override);
+  if (cfg.config_file_path.empty()) {
+    return cfg;
+  }
+
+#ifdef _WIN32
+  if (is_production_path) {
+    std::string local = GetKnownLocalAppDataUtf8();
+    if (local.empty() ||
+        !ContainsNoReparsePointUnder(
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"})) {
+      return cfg;
+    }
+  }
+#endif
 
   std::ifstream ifs(fs::u8path(cfg.config_file_path));
   if (!ifs.good()) {
@@ -593,7 +709,16 @@ InstalledConfig ReadInstalledConfig(absl::string_view config_path_override) {
   if (cfg.data_dir.empty()) {
     return cfg;
   }
-  if (cfg.model_path.empty()) {
+
+  if (is_production_path) {
+    if (!IsAllowedPackDirectory(cfg.data_dir)) {
+      cfg.data_dir.clear();
+      cfg.model_path.clear();
+      return cfg;
+    }
+    // Always pin model_path inside the fixed pack directory.
+    cfg.model_path = JoinPath(cfg.data_dir, "model.txt");
+  } else if (cfg.model_path.empty()) {
     cfg.model_path = JoinPath(cfg.data_dir, "model.txt");
   }
   cfg.detected_tier = DetectTierFromPath(cfg.data_dir);
@@ -612,12 +737,37 @@ absl::Status WriteInstalledConfig(absl::string_view data_dir,
   if (data_dir.empty()) {
     return absl::InvalidArgumentError("data_dir must not be empty");
   }
-  std::string cfg_path = config_path_override.empty()
+  const bool is_production_path = config_path_override.empty();
+  if (is_production_path && !IsAllowedPackDirectory(data_dir)) {
+    return absl::PermissionDeniedError(
+        absl::StrCat("Pack directory is outside the allowed location: ",
+                     data_dir));
+  }
+  std::string cfg_path = is_production_path
                              ? GetJasminePathsConfigPath()
                              : std::string(config_path_override);
-  std::string resolved_model = model_path.empty()
-                                   ? JoinPath(data_dir, "model.txt")
-                                   : std::string(model_path);
+  if (cfg_path.empty()) {
+    return absl::InternalError("Unable to resolve LocalAppData path");
+  }
+  std::string resolved_model =
+      (is_production_path || model_path.empty())
+          ? JoinPath(data_dir, "model.txt")
+          : std::string(model_path);
+
+#ifdef _WIN32
+  if (is_production_path) {
+    std::string local = GetKnownLocalAppDataUtf8();
+    if (local.empty() ||
+        !ContainsNoReparsePointUnder(
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"}) ||
+        !ContainsNoReparsePointUnder(
+            Utf8ToWide(local),
+            {L"Jasmine", L"kkc_b", L"jasmine_paths.txt.tmp"})) {
+      return absl::PermissionDeniedError(
+          "Refusing to write config through a reparse point");
+    }
+  }
+#endif
 
   std::error_code ec;
   fs::path p = fs::u8path(cfg_path);
@@ -660,9 +810,24 @@ absl::Status WriteInstalledConfig(absl::string_view data_dir,
 }
 
 absl::Status ClearInstalledConfig(absl::string_view config_path_override) {
-  std::string cfg_path = config_path_override.empty()
+  const bool is_production_path = config_path_override.empty();
+  std::string cfg_path = is_production_path
                              ? GetJasminePathsConfigPath()
                              : std::string(config_path_override);
+  if (cfg_path.empty()) {
+    return absl::InternalError("Unable to resolve LocalAppData path");
+  }
+#ifdef _WIN32
+  if (is_production_path) {
+    std::string local = GetKnownLocalAppDataUtf8();
+    if (local.empty() ||
+        !ContainsNoReparsePointUnder(
+            Utf8ToWide(local), {L"Jasmine", L"kkc_b", L"jasmine_paths.txt"})) {
+      return absl::PermissionDeniedError(
+          "Refusing to remove config through a reparse point");
+    }
+  }
+#endif
   std::error_code ec;
   fs::remove(fs::u8path(cfg_path), ec);
   if (ec) {
@@ -672,7 +837,9 @@ absl::Status ClearInstalledConfig(absl::string_view config_path_override) {
   return absl::OkStatus();
 }
 
-bool IsPackDirectoryComplete(absl::string_view pack_dir) {
+bool IsPackDirectoryComplete(absl::string_view pack_dir,
+                             absl::string_view expected_tier,
+                             bool require_pinned_manifest) {
   std::error_code ec;
   fs::path dir = fs::u8path(std::string(pack_dir));
   if (!fs::is_directory(dir, ec)) return false;
@@ -683,17 +850,32 @@ bool IsPackDirectoryComplete(absl::string_view pack_dir) {
   if (!fs::is_regular_file(dir / "model.txt", ec)) return false;
 
   fs::path sums_path = dir / "SHA256SUMS.txt";
-  if (fs::is_regular_file(sums_path, ec)) {
-    std::ifstream ifs(sums_path, std::ios::binary);
-    if (!ifs.good()) return false;
-    std::string content((std::istreambuf_iterator<char>(ifs)),
-                        std::istreambuf_iterator<char>());
-    auto entries_or = ParseSha256Sums(content);
-    if (!entries_or.ok() || entries_or->empty()) return false;
-    for (const auto& entry : *entries_or) {
-      if (!fs::is_regular_file(dir / fs::u8path(entry.filename), ec)) {
-        return false;
-      }
+  if (!fs::is_regular_file(sums_path, ec)) {
+    return false;
+  }
+  const auto sums_size = fs::file_size(sums_path, ec);
+  if (ec || sums_size > kMaxHttpTextResponseBytes) {
+    return false;
+  }
+  std::ifstream ifs(sums_path, std::ios::binary);
+  if (!ifs.good()) return false;
+  std::string content((std::istreambuf_iterator<char>(ifs)),
+                      std::istreambuf_iterator<char>());
+  if (require_pinned_manifest) {
+    std::string tier = expected_tier.empty() ? DetectTierFromPath(pack_dir)
+                                             : std::string(expected_tier);
+    auto pinned = GetPinnedManifestSha256(tier);
+    if (!pinned.has_value()) return false;
+    auto actual_hash = ComputeBufferSha256(content);
+    if (!actual_hash.ok() || *actual_hash != *pinned) {
+      return false;
+    }
+  }
+  auto entries_or = ParseSha256Sums(content);
+  if (!entries_or.ok() || entries_or->empty()) return false;
+  for (const auto& entry : *entries_or) {
+    if (!fs::is_regular_file(dir / fs::u8path(entry.filename), ec)) {
+      return false;
     }
   }
   return true;
@@ -855,13 +1037,65 @@ std::vector<std::pair<std::string, uint64_t>> ParseHfTreeSizes(
   return result;
 }
 
+absl::StatusOr<std::string> ComputeBufferSha256(absl::string_view data) {
+#ifdef _WIN32
+  BCRYPT_ALG_HANDLE alg = nullptr;
+  BCRYPT_HASH_HANDLE hash = nullptr;
+  auto cleanup = [&]() {
+    if (hash) BCryptDestroyHash(hash);
+    if (alg) BCryptCloseAlgorithmProvider(alg, 0);
+  };
+
+  if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, 0) <
+      0) {
+    cleanup();
+    return absl::InternalError("BCryptOpenAlgorithmProvider(SHA256) failed");
+  }
+  if (BCryptCreateHash(alg, &hash, nullptr, 0, nullptr, 0, 0) < 0) {
+    cleanup();
+    return absl::InternalError("BCryptCreateHash failed");
+  }
+
+  size_t offset = 0;
+  while (offset < data.size()) {
+    const ULONG chunk = static_cast<ULONG>(
+        std::min<size_t>(data.size() - offset, 1ULL << 30));
+    if (BCryptHashData(
+            hash,
+            reinterpret_cast<PUCHAR>(const_cast<char*>(data.data() + offset)),
+            chunk, 0) < 0) {
+      cleanup();
+      return absl::InternalError("BCryptHashData failed");
+    }
+    offset += chunk;
+  }
+
+  BYTE digest[32] = {};
+  if (BCryptFinishHash(hash, digest, sizeof(digest), 0) < 0) {
+    cleanup();
+    return absl::InternalError("BCryptFinishHash failed");
+  }
+  cleanup();
+
+  static constexpr char kHex[] = "0123456789abcdef";
+  std::string hex;
+  hex.reserve(64);
+  for (BYTE b : digest) {
+    hex.push_back(kHex[(b >> 4) & 0x0f]);
+    hex.push_back(kHex[b & 0x0f]);
+  }
+  return hex;
+#else
+  return absl::UnimplementedError("ComputeBufferSha256 is Windows-only");
+#endif
+}
+
 absl::StatusOr<std::string> ComputeFileSha256(
     absl::string_view file_path, const std::atomic<bool>* cancel_flag) {
 #ifdef _WIN32
   ScopedHandle fh(CreateFileW(Utf8ToWide(file_path).c_str(), GENERIC_READ,
-                              FILE_SHARE_READ | FILE_SHARE_WRITE, nullptr,
-                              OPEN_EXISTING, FILE_FLAG_SEQUENTIAL_SCAN,
-                              nullptr));
+                              FILE_SHARE_READ, nullptr, OPEN_EXISTING,
+                              FILE_FLAG_SEQUENTIAL_SCAN, nullptr));
   if (fh.h == INVALID_HANDLE_VALUE) {
     return absl::NotFoundError(absl::StrCat("Cannot open file for SHA-256: ",
                                             file_path));
@@ -925,14 +1159,44 @@ absl::StatusOr<std::string> ComputeFileSha256(
 #endif
 }
 
-absl::StatusOr<std::vector<PackFileEntry>> FetchPackManifest(
+namespace {
+
+struct FetchedManifest {
+  std::vector<PackFileEntry> entries;
+  std::string raw_sums_text;
+};
+
+absl::StatusOr<FetchedManifest> FetchPackManifestInternal(
     absl::string_view tier, absl::string_view repo, absl::string_view branch,
     const std::atomic<bool>* cancel_flag) {
 #ifdef _WIN32
+  const bool enforce_pin =
+      (repo == kDefaultHfRepo && branch == kDefaultHfRevision);
+  std::optional<absl::string_view> expected_manifest_sha;
+  if (enforce_pin) {
+    expected_manifest_sha = GetPinnedManifestSha256(tier);
+    if (!expected_manifest_sha.has_value()) {
+      return absl::InvalidArgumentError(
+          absl::StrCat("Unsupported pack tier: ", tier));
+    }
+  }
+
   std::string sums_url = absl::StrCat("https://huggingface.co/", repo, "/raw/",
                                       branch, "/", tier, "/SHA256SUMS.txt");
   auto sums_text_or = HttpGetToString(sums_url, cancel_flag);
   if (!sums_text_or.ok()) return sums_text_or.status();
+
+  if (expected_manifest_sha.has_value()) {
+    auto actual_sha = ComputeBufferSha256(*sums_text_or);
+    if (!actual_sha.ok()) return actual_sha.status();
+    if (*actual_sha != *expected_manifest_sha) {
+      LOG(ERROR) << "SHA256SUMS.txt digest mismatch for tier=" << tier
+                 << ": expected=" << *expected_manifest_sha
+                 << " got=" << *actual_sha;
+      return absl::DataLossError(
+          absl::StrCat("SHA256SUMS.txt integrity check failed for ", tier));
+    }
+  }
 
   auto entries_or = ParseSha256Sums(*sums_text_or);
   if (!entries_or.ok()) return entries_or.status();
@@ -958,10 +1222,20 @@ absl::StatusOr<std::vector<PackFileEntry>> FetchPackManifest(
                     "pre-fetched sizes: "
                  << tree_json_or.status();
   }
-  return entries_or;
+  return FetchedManifest{std::move(*entries_or), std::move(*sums_text_or)};
 #else
   return absl::UnimplementedError("FetchPackManifest is Windows-only");
 #endif
+}
+
+}  // namespace
+
+absl::StatusOr<std::vector<PackFileEntry>> FetchPackManifest(
+    absl::string_view tier, absl::string_view repo, absl::string_view branch,
+    const std::atomic<bool>* cancel_flag) {
+  auto manifest_or = FetchPackManifestInternal(tier, repo, branch, cancel_flag);
+  if (!manifest_or.ok()) return manifest_or.status();
+  return std::move(manifest_or->entries);
 }
 
 absl::Status DownloadAndVerifyFile(
@@ -1152,9 +1426,10 @@ absl::Status DownloadPack(absl::string_view tier, absl::string_view dest_dir,
   prog.phase = DownloadProgress::Phase::kFetchingManifest;
   report(prog);
 
-  auto entries_or = FetchPackManifest(tier, repo, branch, cancel_flag);
-  if (!entries_or.ok()) return entries_or.status();
-  std::vector<PackFileEntry> entries = std::move(*entries_or);
+  auto manifest_or = FetchPackManifestInternal(tier, repo, branch, cancel_flag);
+  if (!manifest_or.ok()) return manifest_or.status();
+  std::vector<PackFileEntry> entries = std::move(manifest_or->entries);
+  std::string raw_sums_text = std::move(manifest_or->raw_sums_text);
 
   // Ensure destination directory exists.
   {
@@ -1296,15 +1571,37 @@ absl::Status DownloadPack(absl::string_view tier, absl::string_view dest_dir,
     report(prog);
   }
 
-  // Save verified SHA256SUMS.txt locally so IsPackDirectoryComplete can check it.
+  // Save the exact verified SHA256SUMS.txt bytes atomically so local
+  // completeness checks verify against the pinned manifest digest.
   {
     std::string sums_path = JoinPath(dest_dir, "SHA256SUMS.txt");
-    std::ofstream ofs(fs::u8path(sums_path), std::ios::binary | std::ios::trunc);
-    if (ofs.good()) {
-      for (const auto& e : entries) {
-        ofs << e.expected_sha256 << "  " << e.filename << "\n";
+    std::string sums_tmp = sums_path + ".tmp";
+    {
+      std::ofstream ofs(fs::u8path(sums_tmp),
+                        std::ios::binary | std::ios::trunc);
+      if (!ofs.good()) {
+        return absl::PermissionDeniedError(
+            absl::StrCat("Failed to write SHA256SUMS.txt.tmp in ", dest_dir));
+      }
+      ofs.write(raw_sums_text.data(),
+                static_cast<std::streamsize>(raw_sums_text.size()));
+      ofs.flush();
+      if (!ofs.good()) {
+        return absl::InternalError("Failed to flush SHA256SUMS.txt.tmp");
       }
     }
+#ifdef _WIN32
+    if (!MoveFileExW(Utf8ToWide(sums_tmp).c_str(),
+                     Utf8ToWide(sums_path).c_str(),
+                     MOVEFILE_REPLACE_EXISTING | MOVEFILE_WRITE_THROUGH)) {
+      return absl::InternalError(absl::StrCat(
+          "Failed to finalize SHA256SUMS.txt: ", FormatWinError(GetLastError())));
+    }
+#else
+    std::error_code ec;
+    fs::rename(fs::u8path(sums_tmp), fs::u8path(sums_path), ec);
+    if (ec) return absl::InternalError(ec.message());
+#endif
   }
 
   prog.phase = DownloadProgress::Phase::kCompleted;
@@ -1334,6 +1631,11 @@ absl::Status DeletePackDirectory(absl::string_view pack_dir,
                                  absl::string_view config_path_override) {
   if (pack_dir.empty()) {
     return absl::InvalidArgumentError("pack_dir is empty");
+  }
+  if (config_path_override.empty() && !IsAllowedPackDirectory(pack_dir)) {
+    return absl::PermissionDeniedError(absl::StrCat(
+        "Refusing to delete pack directory outside allowed location: ",
+        pack_dir));
   }
   InstalledConfig cur = ReadInstalledConfig(config_path_override);
   if (!cur.data_dir.empty() && PathsEqualCaseInsensitive(cur.data_dir, pack_dir)) {

@@ -64,16 +64,35 @@ struct DownloadProgress {
 
 using ProgressCallback = std::function<void(const DownloadProgress&)>;
 
-// Default Hugging Face repository constants.
+// Default Hugging Face repository constants (pinned commit revision).
 inline constexpr absl::string_view kDefaultHfRepo = "pakutoma/jasmine-conversion";
-inline constexpr absl::string_view kDefaultHfBranch = "main";
+inline constexpr absl::string_view kDefaultHfRevision =
+    "f787e509caa3ac86d6127b59af8f3afcf61eb4ce";
+inline constexpr absl::string_view kDefaultHfBranch = kDefaultHfRevision;
+
+// Returns the pinned expected SHA-256 (lowercase 64-hex) of `SHA256SUMS.txt`
+// for a supported tier ("1GB", "5GB", "10GB") at `kDefaultHfRevision`, or
+// std::nullopt for unsupported tiers.
+std::optional<absl::string_view> GetPinnedManifestSha256(
+    absl::string_view tier);
+
+// Returns true if `tier` is one of the supported tier IDs ("1GB", "5GB", "10GB").
+bool IsSupportedTierId(absl::string_view tier);
 
 // Returns the three supported pack tiers (1GB, 5GB, 10GB).
 std::vector<PackTierInfo> GetSupportedTiers();
 
-// Returns the default root directory for downloaded packs:
-//   %LOCALAPPDATA%\Jasmine\packs
+// Returns the fixed root directory for downloaded packs:
+//   %LOCALAPPDATA%\Jasmine\packs (resolved via SHGetKnownFolderPath on Windows)
 std::string GetDefaultPacksRootDir();
+
+// Returns the fixed pack directory for a supported tier ("1GB", "5GB", "10GB"),
+// or an empty string if `tier` is unsupported or LocalAppData cannot be resolved.
+std::string GetPackDirForTier(absl::string_view tier);
+
+// Returns true if `pack_dir` resolves to one of the fixed pack directories
+// (`<LocalAppData>\Jasmine\packs\{1GB,5GB,10GB}`) without reparse points.
+bool IsAllowedPackDirectory(absl::string_view pack_dir);
 
 // Returns the jasmine_paths.txt path read by JasmineEngine:
 //   %LOCALAPPDATA%\Jasmine\kkc_b\jasmine_paths.txt
@@ -91,9 +110,17 @@ absl::Status WriteInstalledConfig(
 // Removes jasmine_paths.txt (disabling Jasmine conversion until configured).
 absl::Status ClearInstalledConfig(absl::string_view config_path_override = "");
 
-// Checks whether a complete pack appears present in `pack_dir`
-// (meta.txt, model.txt, and all files listed in SHA256SUMS.txt if present).
-bool IsPackDirectoryComplete(absl::string_view pack_dir);
+// Checks whether a complete pack is present in `pack_dir`:
+// requires `meta.txt` (Pack v2), `model.txt`, a valid `SHA256SUMS.txt` whose
+// own SHA-256 matches the pinned manifest digest for `expected_tier` (or the
+// tier detected from `pack_dir` when `expected_tier` is empty and
+// `require_pinned_manifest` is true), and all files listed in `SHA256SUMS.txt`.
+bool IsPackDirectoryComplete(absl::string_view pack_dir,
+                             absl::string_view expected_tier = "",
+                             bool require_pinned_manifest = true);
+
+// Computes lowercase hex SHA-256 of an in-memory buffer.
+absl::StatusOr<std::string> ComputeBufferSha256(absl::string_view data);
 
 // Computes the total size (in bytes) of files directly inside `pack_dir`.
 uint64_t GetDirectoryFilesTotalBytes(absl::string_view pack_dir);

@@ -538,7 +538,6 @@ mozc_cc_binary(
 mozc_cc_test(
     name = "jasmine_startup_test",
     srcs = ["jasmine_startup_test.cc"],
-    env = {"JASMINE_DATA_DIR": "off"},
     tags = ["noandroid"],
     deps = [
         ":session_handler",

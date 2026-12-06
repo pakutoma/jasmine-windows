@@ -83,6 +83,8 @@ bool IsCanceled(const std::atomic<bool>* cancel) {
 
 }  // namespace
 
+constexpr size_t kMaxModelFileBytes = 128ULL * 1024 * 1024;  // 128 MiB
+
 absl::StatusOr<LightGbmModel> LightGbmModel::LoadFromFile(
     absl::string_view path, const std::atomic<bool>* cancel) {
   if (IsCanceled(cancel)) {
@@ -90,6 +92,10 @@ absl::StatusOr<LightGbmModel> LightGbmModel::LoadFromFile(
   }
   auto mf_or = MappedFile::Open(path);
   if (!mf_or.ok()) return mf_or.status();
+  if (mf_or->size() > kMaxModelFileBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("LightGBM model file exceeds maximum size: ", path));
+  }
   if (IsCanceled(cancel)) {
     return absl::CancelledError("LightGbmModel::LoadFromFile canceled");
   }
