@@ -5,10 +5,7 @@
   Run from an elevated (Administrator) PowerShell.
 #>
 param(
-    [string]$InstallDir = "C:\Program Files (x86)\Jasmine",
-    [string]$DataDir = "",
-    [string]$ModelPath = "",
-    [switch]$SkipDataSetup
+    [string]$InstallDir = "C:\Program Files (x86)\Jasmine"
 )
 
 $ErrorActionPreference = "Stop"
@@ -92,24 +89,12 @@ if ($LASTEXITCODE -ne 0) {
     throw "jasmine_tsf_register.exe --register failed with exit code $LASTEXITCODE"
 }
 
-if (-not $SkipDataSetup) {
-    if ([string]::IsNullOrWhiteSpace($DataDir)) {
-        Write-Host "No -DataDir specified; skipping runtime data setup."
-        Write-Host "  To configure later, run setup_win_data.ps1 -DataDir <pack_dir> or run `"$InstallDir\jasmine_tool.exe`" --mode=jasmine_data_dialog."
-    } else {
-        $setupArgs = @{ DataDir = $DataDir }
-        if (-not [string]::IsNullOrWhiteSpace($ModelPath)) {
-            $setupArgs.ModelPath = $ModelPath
-        }
-        & (Join-Path $PSScriptRoot "setup_win_data.ps1") @setupArgs
-    }
-}
-
 Write-Host ""
 Write-Host "Jasmine side-by-side installation completed!"
 Write-Host "  InstallDir: $InstallDir"
 Write-Host "  Switch IME with Win+Space (or Alt+Shift) and select 'Jasmine'."
+Write-Host "  To download and enable conversion data, run:"
+Write-Host "    `"$InstallDir\jasmine_tool.exe`" --mode=jasmine_data_dialog"
 Write-Host "  Note: If you ran this script under a different admin account, run:"
 Write-Host "    `"$regExe`" --enable-user"
-Write-Host "    `"$(Join-Path $PSScriptRoot 'setup_win_data.ps1')`" -DataDir <pack_dir>"
 Write-Host "  from your regular user PowerShell."

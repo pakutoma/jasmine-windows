@@ -1,8 +1,10 @@
 #include "converter/jasmine/jasmine_engine.h"
 
+#include <algorithm>
 #include <cstdlib>
 #include <filesystem>
 #include <fstream>
+#include <iterator>
 #include <memory>
 #include <optional>
 #include <string>
@@ -23,6 +25,11 @@
 #define WIN32_LEAN_AND_MEAN
 #endif
 #include <windows.h>
+#include <knownfolders.h>
+#include <objbase.h>
+#include <shlobj.h>
+#pragma comment(lib, "shell32.lib")
+#pragma comment(lib, "ole32.lib")
 #endif
 
 namespace mozc::jasmine {
@@ -30,42 +37,117 @@ namespace {
 
 namespace fs = std::filesystem;
 
-std::string GetEnvUtf8(const char* name) {
 #ifdef _WIN32
-  std::wstring wname;
-  for (const char* p = name; *p; ++p) wname.push_back(static_cast<wchar_t>(*p));
-  DWORD n = GetEnvironmentVariableW(wname.c_str(), nullptr, 0);
-  if (n == 0) return {};
-  std::wstring wval(n, L'\0');
-  DWORD got = GetEnvironmentVariableW(wname.c_str(), wval.data(), n);
-  if (got == 0) return {};
-  wval.resize(got);
-  int needed = WideCharToMultiByte(CP_UTF8, 0, wval.data(),
-                                   static_cast<int>(wval.size()), nullptr, 0,
+std::wstring Utf8ToWide(absl::string_view utf8) {
+  if (utf8.empty()) return {};
+  int needed = MultiByteToWideChar(CP_UTF8, 0, utf8.data(),
+                                   static_cast<int>(utf8.size()), nullptr, 0);
+  if (needed <= 0) return {};
+  std::wstring out(static_cast<size_t>(needed), L'\0');
+  MultiByteToWideChar(CP_UTF8, 0, utf8.data(), static_cast<int>(utf8.size()),
+                      out.data(), needed);
+  return out;
+}
+
+std::string WideToUtf8(std::wstring_view wide) {
+  if (wide.empty()) return {};
+  int needed = WideCharToMultiByte(CP_UTF8, 0, wide.data(),
+                                   static_cast<int>(wide.size()), nullptr, 0,
                                    nullptr, nullptr);
   if (needed <= 0) return {};
   std::string out(static_cast<size_t>(needed), '\0');
-  WideCharToMultiByte(CP_UTF8, 0, wval.data(), static_cast<int>(wval.size()),
+  WideCharToMultiByte(CP_UTF8, 0, wide.data(), static_cast<int>(wide.size()),
                       out.data(), needed, nullptr, nullptr);
   return out;
-#else
-  const char* v = std::getenv(name);
-  return v ? std::string(v) : std::string();
-#endif
 }
 
-std::string ExecutableDirUtf8() {
-#ifdef _WIN32
-  wchar_t buf[MAX_PATH * 4];
-  DWORD len = GetModuleFileNameW(nullptr, buf, static_cast<DWORD>(std::size(buf)));
-  if (len == 0 || len >= std::size(buf)) return {};
-  fs::path p(std::wstring(buf, len));
-  auto u8 = p.parent_path().u8string();
-  return std::string(reinterpret_cast<const char*>(u8.data()), u8.size());
-#else
-  return {};
-#endif
+std::wstring GetKnownLocalAppDataWide() {
+  wchar_t* raw_path = nullptr;
+  HRESULT hr =
+      SHGetKnownFolderPath(FOLDERID_LocalAppData, 0, nullptr, &raw_path);
+  if (FAILED(hr) || raw_path == nullptr) {
+    if (raw_path != nullptr) CoTaskMemFree(raw_path);
+    return {};
+  }
+  std::wstring out(raw_path);
+  CoTaskMemFree(raw_path);
+  while (!out.empty() && (out.back() == L'\\' || out.back() == L'/')) {
+    out.pop_back();
+  }
+  return out;
 }
+
+bool IsFixedLocalDrive(const std::wstring& wpath) {
+  if (wpath.size() < 3 || wpath[1] != L':' ||
+      (wpath[2] != L'\\' && wpath[2] != L'/')) {
+    return false;
+  }
+  std::wstring root;
+  root.push_back(wpath[0]);
+  root.append(L":\\");
+  return GetDriveTypeW(root.c_str()) == DRIVE_FIXED;
+}
+
+bool HasReparsePointAttribute(const std::wstring& wpath) {
+  DWORD attrs = GetFileAttributesW(wpath.c_str());
+  if (attrs == INVALID_FILE_ATTRIBUTES) {
+    return false;
+  }
+  return (attrs & FILE_ATTRIBUTE_REPARSE_POINT) != 0;
+}
+
+bool ContainsNoReparsePointChain(const std::wstring& base_dir,
+                                 const std::vector<std::wstring>& rel_parts) {
+  if (HasReparsePointAttribute(base_dir)) return false;
+  std::wstring cur = base_dir;
+  for (const auto& part : rel_parts) {
+    cur += L"\\" + part;
+    if (HasReparsePointAttribute(cur)) return false;
+  }
+  return true;
+}
+
+std::wstring StripExtendedPrefix(std::wstring s) {
+  if (s.rfind(L"\\\\?\\", 0) == 0) {
+    return s.substr(4);
+  }
+  return s;
+}
+
+std::wstring GetFinalPathNormalized(const std::wstring& path) {
+  HANDLE h = CreateFileW(
+      path.c_str(), 0,
+      FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, nullptr,
+      OPEN_EXISTING, FILE_FLAG_BACKUP_SEMANTICS, nullptr);
+  if (h == INVALID_HANDLE_VALUE) return {};
+  wchar_t buf[4096];
+  DWORD len = GetFinalPathNameByHandleW(
+      h, buf, static_cast<DWORD>(std::size(buf)),
+      FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+  CloseHandle(h);
+  if (len == 0 || len >= std::size(buf)) return {};
+  std::wstring actual = StripExtendedPrefix(std::wstring(buf, len));
+  while (!actual.empty() && (actual.back() == L'\\' || actual.back() == L'/')) {
+    actual.pop_back();
+  }
+  return actual;
+}
+
+bool VerifyPackFinalPathUnderLocalAppData(const std::wstring& wlocal,
+                                          const std::wstring& matched_tier,
+                                          const std::wstring& dir_path) {
+  std::wstring final_local = GetFinalPathNormalized(wlocal);
+  std::wstring final_dir = GetFinalPathNormalized(dir_path);
+  if (final_local.empty() || final_dir.empty()) return false;
+  if (!IsFixedLocalDrive(final_dir)) return false;
+  std::wstring expected = final_local + L"\\Jasmine\\packs\\" + matched_tier;
+  return CompareStringOrdinal(final_dir.c_str(),
+                              static_cast<int>(final_dir.size()),
+                              expected.c_str(),
+                              static_cast<int>(expected.size()),
+                              TRUE) == CSTR_EQUAL;
+}
+#endif  // _WIN32
 
 bool FileExistsUtf8(const std::string& path) {
   std::error_code ec;
@@ -79,32 +161,43 @@ std::string JoinPath(absl::string_view dir, absl::string_view name) {
   return absl::StrCat(dir, "/", name);
 }
 
-bool IsExplicitDisable(absl::string_view val) {
-  std::string low = absl::AsciiStrToLower(val);
-  return low == "0" || low == "off" || low == "false" || low == "none";
-}
-
 std::string TailCodePoints(absl::string_view s, size_t max_cps) {
   auto cps = DecodeUtf8CodePoints(s);
   if (cps.size() <= max_cps) return std::string(s);
   return SliceCodePointsUtf8(cps, cps.size() - max_cps, max_cps);
 }
 
-bool ReadPathsConfig(const std::string& config_path, std::string* data_dir,
-                     std::string* model_path) {
-  std::ifstream ifs(fs::u8path(config_path));
-  if (!ifs.good()) return false;
+bool IsSupportedTier(absl::string_view tier) {
+  return tier == "1GB" || tier == "5GB" || tier == "10GB";
+}
+
+// Reads `tier={1GB,5GB,10GB}` from active_tier.txt. Path strings are never
+// read or accepted from configuration.
+std::string ReadActiveTier(const std::string& config_path) {
+  constexpr uint64_t kMaxConfigBytes = 4096;
+  std::error_code ec;
+  const fs::path p = fs::u8path(config_path);
+  if (!fs::is_regular_file(p, ec)) return {};
+  const auto sz = fs::file_size(p, ec);
+  if (ec || sz > kMaxConfigBytes) return {};
+
+  std::ifstream ifs(p);
+  if (!ifs.good()) return {};
+  std::string tier;
   std::string line;
   while (std::getline(ifs, line)) {
     absl::string_view sv = absl::StripAsciiWhitespace(line);
     if (sv.empty() || sv[0] == '#') continue;
-    if (absl::ConsumePrefix(&sv, "data_dir=")) {
-      *data_dir = std::string(absl::StripAsciiWhitespace(sv));
-    } else if (absl::ConsumePrefix(&sv, "model_path=")) {
-      *model_path = std::string(absl::StripAsciiWhitespace(sv));
+    if (absl::ConsumePrefix(&sv, "tier=")) {
+      absl::string_view val = absl::StripAsciiWhitespace(sv);
+      if (IsSupportedTier(val)) {
+        tier = std::string(val);
+      } else {
+        tier.clear();
+      }
     }
   }
-  return !data_dir->empty();
+  return tier;
 }
 
 bool IsCanceled(const std::atomic<bool>* cancel) {
@@ -130,6 +223,27 @@ JasmineEngine* JasmineEngine::Default() {
 
 void JasmineEngine::SetDefaultForTesting(JasmineEngine* override_engine) {
   DefaultOverrideSlot().store(override_engine, std::memory_order_release);
+}
+
+void JasmineEngine::ConfigureForTesting(std::string data_dir,
+                                        std::string model_path) {
+  absl::MutexLock lock(mu_);
+  if (data_dir.empty()) {
+    override_mode_ = OverrideMode::kDisabled;
+    override_data_dir_.clear();
+    override_model_path_.clear();
+  } else {
+    override_mode_ = OverrideMode::kExplicitPath;
+    override_data_dir_ = std::move(data_dir);
+    override_model_path_ = std::move(model_path);
+  }
+}
+
+void JasmineEngine::DisableForTesting() {
+  absl::MutexLock lock(mu_);
+  override_mode_ = OverrideMode::kDisabled;
+  override_data_dir_.clear();
+  override_model_path_.clear();
 }
 
 absl::StatusOr<std::unique_ptr<JasmineEngine>> JasmineEngine::Create(
@@ -179,83 +293,147 @@ absl::Status JasmineEngine::LoadFrom(absl::string_view data_dir,
   return absl::OkStatus();
 }
 
-bool JasmineEngine::LoadConfiguredData(const std::atomic<bool>* cancel) {
+bool JasmineEngine::LoadConfiguredData(const OverrideConfig& override_cfg,
+                                       const std::atomic<bool>* cancel) {
   if (IsCanceled(cancel)) {
     LOG(INFO) << "JasmineEngine load canceled before starting";
     return false;
   }
-  const std::string env_dir = GetEnvUtf8("JASMINE_DATA_DIR");
-  if (!env_dir.empty() && IsExplicitDisable(env_dir)) {
-    LOG(INFO) << "JasmineEngine disabled via JASMINE_DATA_DIR=" << env_dir;
+
+  if (override_cfg.mode == OverrideMode::kDisabled) {
+    LOG(INFO) << "JasmineEngine disabled for testing";
     return false;
   }
-  const std::string env_model = GetEnvUtf8("JASMINE_MODEL_PATH");
 
-  std::vector<std::string> candidates;
-  if (!env_dir.empty()) {
-    candidates.push_back(env_dir);
-  }
-#ifdef _WIN32
-  const std::string local_app_data = GetEnvUtf8("LOCALAPPDATA");
-  if (!local_app_data.empty()) {
-    candidates.push_back(JoinPath(local_app_data, "Jasmine/kkc_b"));
-  }
-  const std::string exe_dir = ExecutableDirUtf8();
-  if (!exe_dir.empty()) {
-    candidates.push_back(JoinPath(exe_dir, "kkc_b"));
-  }
-#else
-  const std::string home = GetEnvUtf8("HOME");
-  if (!home.empty()) {
-    candidates.push_back(JoinPath(home, ".local/share/jasmine/kkc_b"));
-  }
-#endif
-
-  for (const auto& dir : candidates) {
-    if (IsCanceled(cancel)) {
-      LOG(INFO) << "JasmineEngine load canceled";
-      return false;
-    }
-    std::string resolved_dir = dir;
-    std::string resolved_model;
-    const std::string cfg_path = JoinPath(dir, "jasmine_paths.txt");
-    if (FileExistsUtf8(cfg_path)) {
-      ReadPathsConfig(cfg_path, &resolved_dir, &resolved_model);
-    }
-    if (IsCanceled(cancel)) {
-      LOG(INFO) << "JasmineEngine load canceled";
-      return false;
-    }
-    if (!env_model.empty()) {
-      resolved_model = env_model;
-    } else if (resolved_model.empty()) {
-      resolved_model = JoinPath(resolved_dir, "model.txt");
-    }
-    const std::string meta_path = JoinPath(resolved_dir, "meta.txt");
+  if (override_cfg.mode == OverrideMode::kExplicitPath) {
+    const std::string& explicit_dir = override_cfg.data_dir;
+    std::string resolved_model =
+        override_cfg.model_path.empty() ? JoinPath(explicit_dir, "model.txt")
+                                        : override_cfg.model_path;
+    const std::string meta_path = JoinPath(explicit_dir, "meta.txt");
     if (!FileExistsUtf8(meta_path) || !FileExistsUtf8(resolved_model)) {
-      continue;
+      return false;
     }
-    if (auto st = LoadFrom(resolved_dir, resolved_model, cancel); st.ok()) {
+    if (auto st = LoadFrom(explicit_dir, resolved_model, cancel); st.ok()) {
       return true;
     } else if (absl::IsCancelled(st)) {
       LOG(INFO) << "JasmineEngine load canceled while loading from "
-                << resolved_dir;
+                << explicit_dir;
       return false;
     } else {
-      LOG(ERROR) << "JasmineEngine failed to load from " << resolved_dir << ": "
+      LOG(ERROR) << "JasmineEngine failed to load from " << explicit_dir << ": "
                  << st;
+      return false;
     }
   }
-  return false;
+
+#ifdef _WIN32
+  // Production Windows discovery: resolve LocalAppData via Win32 Known Folder
+  // API (never via environment variables), read only the selected tier ID
+  // (`1GB` / `5GB` / `10GB`) from `active_tier.txt`, and load strictly from
+  // `<LocalAppData>\Jasmine\packs\<tier>` on a fixed local drive without
+  // reparse points.
+  const std::wstring wlocal = GetKnownLocalAppDataWide();
+  if (wlocal.empty() || !IsFixedLocalDrive(wlocal)) {
+    LOG(WARNING) << "JasmineEngine: unable to resolve fixed LocalAppData path";
+    return false;
+  }
+  if (!ContainsNoReparsePointChain(
+          wlocal, {L"Jasmine", L"kkc_b", L"active_tier.txt"})) {
+    LOG(WARNING) << "JasmineEngine: refusing config path with reparse point";
+    return false;
+  }
+  const std::string local_utf8 = WideToUtf8(wlocal);
+  const std::string cfg_path =
+      JoinPath(local_utf8, "Jasmine\\kkc_b\\active_tier.txt");
+  const std::string active_tier = ReadActiveTier(cfg_path);
+  if (active_tier.empty()) {
+    return false;
+  }
+  if (IsCanceled(cancel)) {
+    LOG(INFO) << "JasmineEngine load canceled";
+    return false;
+  }
+
+  const std::wstring matched_tier = Utf8ToWide(active_tier);
+  const std::wstring expected_dir_w =
+      wlocal + L"\\Jasmine\\packs\\" + matched_tier;
+  if (!ContainsNoReparsePointChain(wlocal,
+                                   {L"Jasmine", L"packs", matched_tier}) ||
+      !VerifyPackFinalPathUnderLocalAppData(wlocal, matched_tier,
+                                            expected_dir_w)) {
+    LOG(WARNING) << "JasmineEngine: refusing pack dir with reparse point or "
+                    "mismatched final path";
+    return false;
+  }
+
+  const std::string resolved_dir = WideToUtf8(expected_dir_w);
+  const std::string resolved_model = JoinPath(resolved_dir, "model.txt");
+  const std::string meta_path = JoinPath(resolved_dir, "meta.txt");
+  if (HasReparsePointAttribute(Utf8ToWide(meta_path)) ||
+      HasReparsePointAttribute(Utf8ToWide(resolved_model))) {
+    LOG(WARNING) << "JasmineEngine: refusing reparse point for pack files";
+    return false;
+  }
+  if (!FileExistsUtf8(meta_path) || !FileExistsUtf8(resolved_model)) {
+    return false;
+  }
+  if (auto st = LoadFrom(resolved_dir, resolved_model, cancel); st.ok()) {
+    return true;
+  } else if (absl::IsCancelled(st)) {
+    LOG(INFO) << "JasmineEngine load canceled while loading from "
+              << resolved_dir;
+    return false;
+  } else {
+    LOG(ERROR) << "JasmineEngine failed to load from " << resolved_dir << ": "
+               << st;
+    return false;
+  }
+#else
+  const char* home_env = std::getenv("HOME");
+  if (home_env == nullptr || *home_env == '\0') {
+    return false;
+  }
+  const std::string cfg_path =
+      JoinPath(home_env, ".local/share/jasmine/kkc_b/active_tier.txt");
+  const std::string active_tier = ReadActiveTier(cfg_path);
+  if (active_tier.empty()) {
+    return false;
+  }
+  if (IsCanceled(cancel)) {
+    LOG(INFO) << "JasmineEngine load canceled";
+    return false;
+  }
+  const std::string resolved_dir =
+      JoinPath(home_env, absl::StrCat(".local/share/jasmine/packs/", active_tier));
+  const std::string resolved_model = JoinPath(resolved_dir, "model.txt");
+  const std::string meta_path = JoinPath(resolved_dir, "meta.txt");
+  if (!FileExistsUtf8(meta_path) || !FileExistsUtf8(resolved_model)) {
+    return false;
+  }
+  if (auto st = LoadFrom(resolved_dir, resolved_model, cancel); st.ok()) {
+    return true;
+  } else if (absl::IsCancelled(st)) {
+    LOG(INFO) << "JasmineEngine load canceled while loading from "
+              << resolved_dir;
+    return false;
+  } else {
+    LOG(ERROR) << "JasmineEngine failed to load from " << resolved_dir << ": "
+               << st;
+    return false;
+  }
+#endif
 }
 
 absl::AnyInvocable<void() &&> JasmineEngine::PrepareBackgroundLoad() {
   absl::MutexLock lock(mu_);
   if (state_.load(std::memory_order_relaxed) != LoadState::kLazy) return {};
+  OverrideConfig override_cfg{override_mode_, override_data_dir_,
+                              override_model_path_};
   state_.store(LoadState::kLoading, std::memory_order_release);
-  return [this] {
+  return [this, cfg = std::move(override_cfg)] {
     const bool loaded = !load_canceled_.load(std::memory_order_acquire) &&
-                        LoadConfiguredData(&load_canceled_);
+                        LoadConfiguredData(cfg, &load_canceled_);
     if (loaded && !load_canceled_.load(std::memory_order_acquire)) {
       state_.store(LoadState::kPrepared, std::memory_order_release);
       return;
@@ -294,8 +472,11 @@ bool JasmineEngine::IsAvailable() {
     absl::MutexLock lock(mu_);
     state = state_.load(std::memory_order_acquire);
     if (state == LoadState::kLazy) {
-      state = LoadConfiguredData(/*cancel=*/nullptr) ? LoadState::kReady
-                                                     : LoadState::kUnavailable;
+      OverrideConfig override_cfg{override_mode_, override_data_dir_,
+                                  override_model_path_};
+      state = LoadConfiguredData(override_cfg, /*cancel=*/nullptr)
+                  ? LoadState::kReady
+                  : LoadState::kUnavailable;
       state_.store(state, std::memory_order_release);
     }
   }

@@ -31,7 +31,6 @@ class JasmineDataDialog : public QDialog {
 
  private slots:
   void OnTierSelectionChanged();
-  void OnBrowseBaseDir();
   void OnStartOrApplyClicked();
   void OnCancelDownloadClicked();
   void OnDeletePackClicked();
@@ -65,7 +64,6 @@ class JasmineDataDialog : public QDialog {
   std::vector<QLabel*> tier_badge_labels_;
 
   QLineEdit* base_dir_edit_ = nullptr;
-  QPushButton* browse_button_ = nullptr;
   QLabel* free_space_label_ = nullptr;
 
   QProgressBar* progress_bar_ = nullptr;

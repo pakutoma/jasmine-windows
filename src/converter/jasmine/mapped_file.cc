@@ -112,6 +112,12 @@ absl::StatusOr<MappedFile> MappedFile::Open(absl::string_view path,
                                             bool random_access) {
   MappedFile mf;
 #ifdef _WIN32
+  if (path.size() >= 2 &&
+      ((path[0] == '\\' && path[1] == '\\') ||
+       (path[0] == '/' && path[1] == '/'))) {
+    return absl::InvalidArgumentError(
+        absl::StrCat("UNC/device paths are not allowed: ", path));
+  }
   std::wstring wpath = Utf8ToWide(path);
   const DWORD flags =
       random_access ? FILE_FLAG_RANDOM_ACCESS : FILE_ATTRIBUTE_NORMAL;
@@ -120,6 +126,11 @@ absl::StatusOr<MappedFile> MappedFile::Open(absl::string_view path,
   if (fh == INVALID_HANDLE_VALUE) {
     return absl::NotFoundError(
         absl::StrCat("CreateFileW failed: ", path, " err=", GetLastError()));
+  }
+  if (GetFileType(fh) != FILE_TYPE_DISK) {
+    CloseHandle(fh);
+    return absl::InvalidArgumentError(
+        absl::StrCat("Non-disk file is not allowed: ", path));
   }
   LARGE_INTEGER li{};
   if (!GetFileSizeEx(fh, &li) || li.QuadPart < 0) {

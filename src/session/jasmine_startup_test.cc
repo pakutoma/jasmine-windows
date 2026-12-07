@@ -18,6 +18,7 @@ class JasmineStartupTest : public testing::SessionHandlerTestBase {
   void SetUp() override {
     testing::SessionHandlerTestBase::SetUp();
     jasmine_engine_ = std::make_unique<jasmine::JasmineEngine>();
+    jasmine_engine_->DisableForTesting();
     jasmine::JasmineEngine::SetDefaultForTesting(jasmine_engine_.get());
   }
 

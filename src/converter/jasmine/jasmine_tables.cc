@@ -96,9 +96,16 @@ bool FileExists(const std::string& path) {
       std::filesystem::u8path(path), ec);
 }
 
+constexpr size_t kMaxMetaTextBytes = 1ULL * 1024 * 1024;        // 1 MiB
+constexpr size_t kMaxSmallTableBytes = 16ULL * 1024 * 1024;   // 16 MiB
+
 absl::StatusOr<std::string> ReadTextFile(const std::string& path) {
   auto mf_or = MappedFile::Open(path);
   if (!mf_or.ok()) return mf_or.status();
+  if (mf_or->size() > kMaxMetaTextBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("text file exceeds maximum size: ", path));
+  }
   return std::string(reinterpret_cast<const char*>(mf_or->data()),
                      mf_or->size());
 }
@@ -106,6 +113,10 @@ absl::StatusOr<std::string> ReadTextFile(const std::string& path) {
 absl::StatusOr<std::vector<uint32_t>> ReadUInt32File(const std::string& path) {
   auto mf_or = MappedFile::Open(path);
   if (!mf_or.ok()) return mf_or.status();
+  if (mf_or->size() > kMaxSmallTableBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("uint32 file exceeds maximum size: ", path));
+  }
   if (mf_or->size() % 4 != 0) {
     return absl::InvalidArgumentError(
         absl::StrCat("uint32 file size not multiple of 4: ", path));
@@ -119,6 +130,10 @@ absl::StatusOr<std::vector<uint32_t>> ReadUInt32File(const std::string& path) {
 absl::StatusOr<std::vector<uint64_t>> ReadUInt64File(const std::string& path) {
   auto mf_or = MappedFile::Open(path);
   if (!mf_or.ok()) return mf_or.status();
+  if (mf_or->size() > kMaxSmallTableBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("uint64 file exceeds maximum size: ", path));
+  }
   if (mf_or->size() % 8 != 0) {
     return absl::InvalidArgumentError(
         absl::StrCat("uint64 file size not multiple of 8: ", path));
@@ -132,6 +147,10 @@ absl::StatusOr<std::vector<uint64_t>> ReadUInt64File(const std::string& path) {
 absl::StatusOr<std::vector<float>> ReadFloatFile(const std::string& path) {
   auto mf_or = MappedFile::Open(path);
   if (!mf_or.ok()) return mf_or.status();
+  if (mf_or->size() > kMaxSmallTableBytes) {
+    return absl::ResourceExhaustedError(
+        absl::StrCat("float file exceeds maximum size: ", path));
+  }
   if (mf_or->size() % 4 != 0) {
     return absl::InvalidArgumentError(
         absl::StrCat("float file size not multiple of 4: ", path));

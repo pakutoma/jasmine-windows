@@ -1,8 +1,6 @@
 #include "gui/jasmine_data_dialog/jasmine_data_dialog.h"
 
 #include <QApplication>
-#include <QDir>
-#include <QFileDialog>
 #include <QFont>
 #include <QFrame>
 #include <QGroupBox>
@@ -195,23 +193,17 @@ void JasmineDataDialog::BuildUi() {
           &JasmineDataDialog::OnTierSelectionChanged);
   root->addWidget(tier_box);
 
-  // Storage location selector.
+  // Fixed storage location display.
   auto* dir_box = new QGroupBox(
       Tr("保存先フォルダ", "Storage Folder"), this);
   auto* dir_col = new QVBoxLayout(dir_box);
   dir_col->setSpacing(6);
 
-  auto* dir_row = new QHBoxLayout();
   base_dir_edit_ =
       new QLineEdit(QString::fromUtf8(GetDefaultPacksRootDir().c_str()),
                     dir_box);
   base_dir_edit_->setReadOnly(true);
-  browse_button_ = new QPushButton(Tr("変更...", "Browse..."), dir_box);
-  connect(browse_button_, &QPushButton::clicked, this,
-          &JasmineDataDialog::OnBrowseBaseDir);
-  dir_row->addWidget(base_dir_edit_, 1);
-  dir_row->addWidget(browse_button_);
-  dir_col->addLayout(dir_row);
+  dir_col->addWidget(base_dir_edit_);
 
   free_space_label_ = new QLabel(dir_box);
   dir_col->addWidget(free_space_label_);
@@ -278,10 +270,7 @@ std::string JasmineDataDialog::SelectedPackDir() const {
 void JasmineDataDialog::RefreshStatus() {
   InstalledConfig cur = ReadInstalledConfig();
   if (cur.is_valid) {
-    QString tier_disp =
-        cur.detected_tier.empty()
-            ? Tr("カスタム", "Custom")
-            : QString::fromUtf8(cur.detected_tier.c_str());
+    QString tier_disp = QString::fromUtf8(cur.detected_tier.c_str());
     status_banner_label_->setText(
         Tr("現在の設定: %1 パック適用中\nフォルダ: %2",
            "Active pack: %1\nFolder: %2")
@@ -295,12 +284,8 @@ void JasmineDataDialog::RefreshStatus() {
   std::string base_dir = base_dir_edit_->text().toUtf8().toStdString();
   for (size_t i = 0; i < tiers_.size(); ++i) {
     std::string pdir = JoinWinPath(base_dir, tiers_[i].id);
-    bool complete = IsPackDirectoryComplete(pdir);
-    bool active =
-        cur.is_valid &&
-        QString::fromUtf8(cur.data_dir.c_str())
-                .compare(QString::fromUtf8(pdir.c_str()), Qt::CaseInsensitive) ==
-            0;
+    bool complete = IsPackDirectoryComplete(pdir, tiers_[i].id);
+    bool active = cur.is_valid && cur.detected_tier == tiers_[i].id;
     if (active) {
       tier_badge_labels_[i]->setText(Tr("[現在適用中]", "[Active]"));
     } else if (complete) {
@@ -338,10 +323,10 @@ void JasmineDataDialog::UpdateFreeSpaceLabel() {
   QString need_str = QString::fromUtf8(FormatBytes(additional_need).c_str());
   if (additional_need > 0 && *free_or < additional_need + 100ULL * 1024 * 1024) {
     free_space_label_->setText(
-        Tr("空き容量: %1（空き容量があと %2 必要です。別のドライブを選択して"
-           "ください）",
-           "Available space: %1 (Needs %2 more free space. Please choose "
-           "another drive.)")
+        Tr("空き容量: %1（空き容量があと %2 必要です。ディスクの空き容量を"
+           "確保するか、より小さいパックを選択してください）",
+           "Available space: %1 (Needs %2 more free space. Please free up "
+           "disk space or choose a smaller pack.)")
             .arg(free_str, need_str));
     free_space_label_->setStyleSheet(
         "QLabel { color: #b71c1c; font-weight: bold; }");
@@ -357,13 +342,12 @@ void JasmineDataDialog::UpdateFreeSpaceLabel() {
 void JasmineDataDialog::UpdateButtonsState() {
   bool busy = downloading_.load(std::memory_order_relaxed);
   for (auto* r : tier_radios_) r->setEnabled(!busy);
-  browse_button_->setEnabled(!busy);
   start_button_->setEnabled(!busy);
   cancel_dl_button_->setEnabled(busy);
   close_button_->setEnabled(!busy);
 
   std::string pdir = SelectedPackDir();
-  bool complete = IsPackDirectoryComplete(pdir);
+  bool complete = IsPackDirectoryComplete(pdir, SelectedTierId());
   if (complete) {
     start_button_->setText(
         Tr("適用", "Apply"));
@@ -383,17 +367,6 @@ void JasmineDataDialog::OnTierSelectionChanged() {
   UpdateButtonsState();
 }
 
-void JasmineDataDialog::OnBrowseBaseDir() {
-  QString chosen = QFileDialog::getExistingDirectory(
-      this, Tr("変換データの保存先フォルダを選択", "Select Storage Folder"),
-      base_dir_edit_->text(),
-      QFileDialog::ShowDirsOnly | QFileDialog::DontResolveSymlinks);
-  if (!chosen.isEmpty()) {
-    base_dir_edit_->setText(QDir::toNativeSeparators(chosen));
-    RefreshStatus();
-  }
-}
-
 void JasmineDataDialog::OnStartOrApplyClicked() {
   if (downloading_.load(std::memory_order_relaxed)) return;
 
@@ -402,7 +375,7 @@ void JasmineDataDialog::OnStartOrApplyClicked() {
 
   // If the selected pack is already completely present locally, offer instant
   // switch or full SHA-256 verification/download.
-  if (IsPackDirectoryComplete(target_dir)) {
+  if (IsPackDirectoryComplete(target_dir, tier)) {
     auto reply = QMessageBox::question(
         this, Tr("パックの適用", "Apply Pack"),
         Tr("%1 パックは既にダウンロード済みです。\nそのまま適用しますか？\n"
@@ -415,7 +388,7 @@ void JasmineDataDialog::OnStartOrApplyClicked() {
         QMessageBox::Yes);
     if (reply == QMessageBox::Cancel) return;
     if (reply == QMessageBox::Yes) {
-      auto st = WriteInstalledConfig(target_dir);
+      auto st = WriteActiveTierConfig(tier);
       if (!st.ok()) {
         QMessageBox::critical(
             this, Tr("設定エラー", "Configuration Error"),
@@ -445,6 +418,16 @@ void JasmineDataDialog::OnStartOrApplyClicked() {
 
 void JasmineDataDialog::StartDownloadWorker(const std::string& tier_id,
                                             const std::string& target_dir) {
+  if (!IsAllowedPackDirectory(target_dir)) {
+    QMessageBox::critical(
+        this, Tr("保存先エラー", "Storage Path Error"),
+        Tr("保存先フォルダの検証に失敗しました（リパースポイントや固定ドライブ"
+           "以外の場所は使用できません）:\n%1",
+           "Storage folder validation failed (reparse points and non-fixed "
+           "drives are not allowed):\n%1")
+            .arg(QString::fromUtf8(target_dir.c_str())));
+    return;
+  }
   JoinWorkerIfNeeded();
   downloading_.store(true, std::memory_order_relaxed);
   cancel_requested_.store(false, std::memory_order_relaxed);
@@ -473,7 +456,7 @@ void JasmineDataDialog::StartDownloadWorker(const std::string& tier_id,
           this, [this, applying]() { OnWorkerProgress(applying); },
           Qt::QueuedConnection);
 
-      status = WriteInstalledConfig(target_dir);
+      status = WriteActiveTierConfig(tier_id);
       if (status.ok()) {
         ShutdownJasmineServer();
       }
@@ -635,7 +618,7 @@ void JasmineDataDialog::OnDeletePackClicked() {
       QMessageBox::Yes | QMessageBox::No, QMessageBox::No);
   if (reply != QMessageBox::Yes) return;
 
-  auto st = DeletePackDirectory(pdir);
+  auto st = DeletePackForTier(tier);
   if (!st.ok()) {
     QMessageBox::critical(this, Tr("削除エラー", "Delete Error"),
                           QString::fromUtf8(st.ToString().c_str()));

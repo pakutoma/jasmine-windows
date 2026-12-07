@@ -6,6 +6,7 @@
 #include <bit>
 #include <cmath>
 #include <cstdint>
+#include <cstdlib>
 #include <cstring>
 #include <filesystem>
 #include <fstream>
@@ -410,6 +411,7 @@ TEST(JasmineEngineTest, BackgroundLoadIsPublishedAtCommandBoundary) {
             "Tree=0\nnum_leaves=1\nleaf_value=0.0\nend of trees\n");
 
   JasmineEngine engine;
+  engine.ConfigureForTesting(".", "model.txt");
   auto load = engine.PrepareBackgroundLoad();
   ASSERT_TRUE(load);
   EXPECT_FALSE(engine.PrepareBackgroundLoad());
@@ -425,6 +427,7 @@ TEST(JasmineEngineTest, BackgroundLoadIsPublishedAtCommandBoundary) {
   EXPECT_FALSE(engine.PrepareBackgroundLoad());
 
   JasmineEngine synchronous;
+  synchronous.ConfigureForTesting(".", "model.txt");
   ASSERT_TRUE(synchronous.IsAvailable());
   const std::vector<JasmineReranker::Word> words = {{0, 1, 1, "あ", 1, 1, 0}};
   auto connection = [](int32_t, int32_t) { return 0; };
@@ -444,6 +447,7 @@ TEST(JasmineEngineTest, BackgroundLoadCanBeCanceledBeforeExecution) {
             "Tree=0\nnum_leaves=1\nleaf_value=0.0\nend of trees\n");
 
   JasmineEngine engine;
+  engine.ConfigureForTesting(".", "model.txt");
   auto load = engine.PrepareBackgroundLoad();
   ASSERT_TRUE(load);
   engine.CancelBackgroundLoad();
@@ -471,6 +475,7 @@ TEST(JasmineEngineTest, BackgroundLoadHandleCancelsAndJoinsOnDestruction) {
   WriteText("model.txt", model);
 
   JasmineEngine engine;
+  engine.ConfigureForTesting(".", "model.txt");
   {
     JasmineEngine::BackgroundLoad loader = engine.StartBackgroundLoad();
     ASSERT_TRUE(loader.Joinable());
@@ -479,6 +484,47 @@ TEST(JasmineEngineTest, BackgroundLoadHandleCancelsAndJoinsOnDestruction) {
   engine.ActivateIfPrepared();
   EXPECT_FALSE(engine.IsAvailable());
   EXPECT_FALSE(engine.PrepareBackgroundLoad());
+}
+
+TEST(JasmineEngineTest, IgnoresDebugEnvironmentVariables) {
+  const auto tmp = testing::MakeTempDirectoryOrDie();
+  const fs::path dir = fs::u8path(tmp.path());
+  WriteMinimalPackV2(dir, 0, 0, "none", "none");
+  WriteText(dir / "model.txt",
+            "tree\nversion=v4\nfeature_names=mozc.la_gap\n\n"
+            "Tree=0\nnum_leaves=1\nleaf_value=0.0\nend of trees\n");
+
+#ifdef _WIN32
+  auto set_env = [](const char* k, const char* v) {
+    _putenv_s(k, v != nullptr ? v : "");
+  };
+#else
+  auto set_env = [](const char* k, const char* v) {
+    if (v != nullptr) {
+      setenv(k, v, 1);
+    } else {
+      unsetenv(k);
+    }
+  };
+#endif
+  const char* prev_dir_raw = std::getenv("JASMINE_DATA_DIR");
+  const char* prev_model_raw = std::getenv("JASMINE_MODEL_PATH");
+  std::string prev_dir = prev_dir_raw ? prev_dir_raw : "";
+  std::string prev_model = prev_model_raw ? prev_model_raw : "";
+  const bool had_prev_dir = prev_dir_raw != nullptr;
+  const bool had_prev_model = prev_model_raw != nullptr;
+  absl::Cleanup restore_env = [&] {
+    set_env("JASMINE_DATA_DIR", had_prev_dir ? prev_dir.c_str() : nullptr);
+    set_env("JASMINE_MODEL_PATH",
+            had_prev_model ? prev_model.c_str() : nullptr);
+  };
+
+  set_env("JASMINE_DATA_DIR", tmp.path().c_str());
+  set_env("JASMINE_MODEL_PATH", (dir / "model.txt").string().c_str());
+
+  JasmineEngine engine;
+  (void)engine.IsAvailable();
+  EXPECT_NE(engine.loaded_data_dir(), tmp.path());
 }
 
 TEST(JasmineTablesTest, OpenAndModelParseRespectCancellation) {
@@ -961,6 +1007,27 @@ TEST(MappedFileTest, BoundsAndOverflowSafeReads) {
 
   mf_or = MappedFile();
   fs::remove_all(tmp);
+}
+
+TEST(MappedFileTest, RejectsUncAndDevicePathsOnWindows) {
+#ifdef _WIN32
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      MappedFile::Open("\\\\example.invalid\\share\\file.bin").status()));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      MappedFile::Open("//example.invalid/share/file.bin").status()));
+  EXPECT_TRUE(absl::IsInvalidArgument(
+      MappedFile::Open("\\\\.\\NUL").status()));
+#endif
+}
+
+TEST(JasmineTablesSecurityTest, RejectsOversizedMetaTxt) {
+  const auto tmp = testing::MakeTempDirectoryOrDie();
+  const fs::path dir = fs::u8path(tmp.path());
+  WriteMinimalPackV2(dir, 0, 0, "none", "none");
+  std::string huge_meta(1024 * 1024 + 64, 'a');
+  WriteText(dir / "meta.txt", huge_meta);
+  auto st = JasmineTables::Open(tmp.path()).status();
+  EXPECT_TRUE(absl::IsResourceExhausted(st)) << st;
 }
 
 TEST(JasmineTablesSecurityTest, RejectsCorruptHeadersKraftAndTruncatedData) {

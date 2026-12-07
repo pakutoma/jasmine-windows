@@ -36,6 +36,12 @@ class JasmineEngine {
   // Overrides Default() for unit tests (pass nullptr to restore).
   static void SetDefaultForTesting(JasmineEngine* override_engine);
 
+  // Configures an explicit data_dir/model_path or disables loading for unit
+  // tests and offline evaluation CLIs. Must be called before loading starts.
+  // Production server binaries never call these.
+  void ConfigureForTesting(std::string data_dir, std::string model_path = "");
+  void DisableForTesting();
+
   // Explicit factory for evaluation tools and tests.
   static absl::StatusOr<std::unique_ptr<JasmineEngine>> Create(
       absl::string_view data_dir, absl::string_view model_path = "");
@@ -142,7 +148,14 @@ class JasmineEngine {
 
  private:
   enum class LoadState { kLazy, kLoading, kPrepared, kReady, kUnavailable };
-  bool LoadConfiguredData(const std::atomic<bool>* cancel);
+  enum class OverrideMode { kDefault, kDisabled, kExplicitPath };
+  struct OverrideConfig {
+    OverrideMode mode = OverrideMode::kDefault;
+    std::string data_dir;
+    std::string model_path;
+  };
+  bool LoadConfiguredData(const OverrideConfig& override_cfg,
+                          const std::atomic<bool>* cancel);
   absl::Status LoadFrom(absl::string_view data_dir,
                         absl::string_view model_path,
                         const std::atomic<bool>* cancel = nullptr);
@@ -151,6 +164,9 @@ class JasmineEngine {
   std::atomic<LoadState> state_{LoadState::kLazy};
   std::atomic<bool> load_canceled_{false};
   std::atomic<uint64_t> cache_epoch_{0};
+  OverrideMode override_mode_ = OverrideMode::kDefault;
+  std::string override_data_dir_;
+  std::string override_model_path_;
 
   std::unique_ptr<JasmineTables> tables_;
   std::unique_ptr<LightGbmModel> model_;

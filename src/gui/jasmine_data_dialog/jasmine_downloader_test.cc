@@ -6,6 +6,7 @@
 #include <string>
 #include <unordered_map>
 
+#include "absl/status/status.h"
 #include "gtest/gtest.h"
 
 namespace mozc::gui::jasmine_data {
@@ -92,41 +93,122 @@ TEST(JasmineDownloaderTest, ComputeFileSha256KnownVector) {
   // SHA-256("abc")
   EXPECT_EQ(*hash,
             "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+
+  auto buf_hash = ComputeBufferSha256("abc");
+  ASSERT_TRUE(buf_hash.ok()) << buf_hash.status();
+  EXPECT_EQ(*buf_hash,
+            "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
+}
+
+TEST(JasmineDownloaderTest, PinnedManifestDigestsPresentForAllTiers) {
+  for (absl::string_view tier : {"1GB", "5GB", "10GB"}) {
+    EXPECT_TRUE(IsSupportedTierId(tier));
+    auto digest = GetPinnedManifestSha256(tier);
+    ASSERT_TRUE(digest.has_value()) << tier;
+    EXPECT_EQ(digest->size(), 64) << tier;
+  }
+  EXPECT_FALSE(IsSupportedTierId("2GB"));
+  EXPECT_FALSE(GetPinnedManifestSha256("2GB").has_value());
+  EXPECT_FALSE(GetPinnedManifestSha256("../5GB").has_value());
+  EXPECT_EQ(kDefaultHfBranch, kDefaultHfRevision);
+  EXPECT_EQ(kDefaultHfRevision.size(), 40);
+}
+
+TEST(JasmineDownloaderTest, AllowedPackDirectoryRestrictsLocations) {
+  EXPECT_FALSE(IsAllowedPackDirectory(""));
+  EXPECT_FALSE(IsAllowedPackDirectory("C:\\Temp\\5GB"));
+  EXPECT_FALSE(IsAllowedPackDirectory("C:\\Users\\Public\\5GB"));
+  EXPECT_FALSE(IsAllowedPackDirectory("\\\\server\\share\\5GB"));
+
+#ifdef _WIN32
+  std::string root = GetDefaultPacksRootDir();
+  ASSERT_FALSE(root.empty());
+  EXPECT_TRUE(IsAllowedPackDirectory(GetPackDirForTier("1GB")));
+  EXPECT_TRUE(IsAllowedPackDirectory(GetPackDirForTier("5GB")));
+  EXPECT_TRUE(IsAllowedPackDirectory(GetPackDirForTier("10GB")));
+  EXPECT_FALSE(IsAllowedPackDirectory(root));
+  EXPECT_FALSE(IsAllowedPackDirectory(root + "\\2GB"));
+  EXPECT_FALSE(IsAllowedPackDirectory(root + "\\5GB\\..\\1GB"));
+
+  // Production WriteActiveTierConfig and DeletePackForTier must reject
+  // arbitrary paths or unsupported tier names before touching disk.
+  ScopedTempDir arbitrary("outside");
+  auto w_st = WriteActiveTierConfig(arbitrary.path());
+  EXPECT_TRUE(absl::IsInvalidArgument(w_st)) << w_st;
+  EXPECT_TRUE(absl::IsInvalidArgument(WriteActiveTierConfig("2GB")));
+  EXPECT_TRUE(absl::IsInvalidArgument(WriteActiveTierConfig("../5GB")));
+  auto d_st = DeletePackForTier(arbitrary.path());
+  EXPECT_TRUE(absl::IsInvalidArgument(d_st)) << d_st;
+  EXPECT_TRUE(fs::exists(arbitrary.fs_path()));
+#endif
 }
 
 TEST(JasmineDownloaderTest, ConfigReadWriteAndPackCompleteness) {
   ScopedTempDir tmp("cfg");
-  fs::path pack_dir = tmp.fs_path() / "5GB";
+  fs::path packs_root = tmp.fs_path() / "packs";
+  fs::path pack_dir = packs_root / "5GB";
   fs::create_directories(pack_dir);
   {
     std::ofstream(pack_dir / "meta.txt") << "pack_version=2\n";
     std::ofstream(pack_dir / "model.txt") << "tree\n";
   }
 
+  auto root_u8 = packs_root.u8string();
+  std::string root_str(reinterpret_cast<const char*>(root_u8.data()),
+                       root_u8.size());
   auto pack_u8 = pack_dir.u8string();
   std::string pack_str(reinterpret_cast<const char*>(pack_u8.data()),
                        pack_u8.size());
-  auto cfg_u8 = (tmp.fs_path() / "jasmine_paths.txt").u8string();
+  auto cfg_u8 = (tmp.fs_path() / "active_tier.txt").u8string();
   std::string cfg_str(reinterpret_cast<const char*>(cfg_u8.data()),
                       cfg_u8.size());
 
-  ASSERT_TRUE(WriteInstalledConfig(pack_str, "", cfg_str).ok());
-  InstalledConfig cfg = ReadInstalledConfig(cfg_str);
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
+  InstalledConfig cfg = ReadInstalledConfig(cfg_str, root_str);
   EXPECT_TRUE(cfg.is_valid);
   EXPECT_EQ(cfg.detected_tier, "5GB");
-  EXPECT_TRUE(IsPackDirectoryComplete(pack_str));
+  // Without SHA256SUMS.txt, pack is not considered complete.
+  EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", false));
+
+  // Legacy path-based config entries must not be accepted.
+  {
+    std::ofstream(tmp.fs_path() / "active_tier.txt", std::ios::trunc)
+        << "data_dir=" << pack_str << "\n"
+        << "model_path=" << pack_str << "\\model.txt\n";
+  }
+  EXPECT_FALSE(ReadInstalledConfig(cfg_str, root_str).is_valid);
+  EXPECT_TRUE(ReadInstalledConfig(cfg_str, root_str).detected_tier.empty());
+
+  // Restore tier-only config and add synthetic SHA256SUMS.txt.
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
+  {
+    std::ofstream(pack_dir / "SHA256SUMS.txt", std::ios::binary)
+        << "7095f5b04d51245b52f87823a0bd69b7440890ba0610b90d9458759f11a44332  "
+           "meta.txt\n"
+        << "204141e273221b48ff85419313cfedc424dd4865c0ef5977551a542beafc59d1  "
+           "model.txt\n";
+  }
+  EXPECT_TRUE(IsPackDirectoryComplete(pack_str, "5GB", false));
+  // With pinned manifest verification enabled, synthetic SHA256SUMS.txt must
+  // be rejected.
+  EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", true));
 
   ASSERT_TRUE(ClearInstalledConfig(cfg_str).ok());
-  InstalledConfig cleared = ReadInstalledConfig(cfg_str);
+  InstalledConfig cleared = ReadInstalledConfig(cfg_str, root_str);
   EXPECT_FALSE(cleared.is_valid);
 
   // Pack v1 meta.txt (without pack_version=2) must be treated as invalid.
   {
     std::ofstream(pack_dir / "meta.txt", std::ios::trunc) << "V=1000\n";
   }
-  ASSERT_TRUE(WriteInstalledConfig(pack_str, "", cfg_str).ok());
-  EXPECT_FALSE(ReadInstalledConfig(cfg_str).is_valid);
-  EXPECT_FALSE(IsPackDirectoryComplete(pack_str));
+  ASSERT_TRUE(WriteActiveTierConfig("5GB", cfg_str).ok());
+  EXPECT_FALSE(ReadInstalledConfig(cfg_str, root_str).is_valid);
+  EXPECT_FALSE(IsPackDirectoryComplete(pack_str, "5GB", false));
+
+  // DeletePackForTier clears active config and deletes the pack directory.
+  ASSERT_TRUE(DeletePackForTier("5GB", cfg_str, root_str).ok());
+  EXPECT_FALSE(fs::exists(pack_dir));
+  EXPECT_FALSE(fs::exists(tmp.fs_path() / "active_tier.txt"));
 }
 
 TEST(JasmineDownloaderTest, FormatBytesReadable) {

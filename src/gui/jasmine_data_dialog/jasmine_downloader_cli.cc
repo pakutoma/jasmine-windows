@@ -11,7 +11,7 @@
 
 ABSL_FLAG(std::string, tier, "5GB", "Pack tier to download (1GB, 5GB, 10GB)");
 ABSL_FLAG(std::string, dest_dir, "", "Destination directory (defaults to packs/<tier>)");
-ABSL_FLAG(bool, apply, false, "Write jasmine_paths.txt and restart server on success");
+ABSL_FLAG(bool, apply, false, "Write active_tier.txt and restart server on success");
 ABSL_FLAG(bool, smoke_test, false,
           "Live Hugging Face smoke test: fetch manifest + download small LFS "
           "file with HTTP Range resume and SHA-256 verification");
@@ -58,8 +58,9 @@ int RunSmokeTest() {
 
   // 1) Download non-LFS file (meta.txt)
   std::string meta_dest = to_utf8(tmp / "meta.txt");
-  std::string meta_url =
-      "https://huggingface.co/pakutoma/jasmine-conversion/resolve/main/1GB/meta.txt";
+  std::string meta_url = absl::StrCat(
+      "https://huggingface.co/", jd::kDefaultHfRepo, "/resolve/",
+      jd::kDefaultHfRevision, "/1GB/meta.txt");
   auto st = jd::DownloadAndVerifyFile(meta_url, meta_dest,
                                       meta_entry->expected_sha256,
                                       meta_entry->size_bytes, nullptr, nullptr);
@@ -73,8 +74,9 @@ int RunSmokeTest() {
 
   // 2) Download LFS/Xet-redirected file (c1.cnt, ~351 KB)
   std::string cnt_dest = to_utf8(tmp / "c1.cnt");
-  std::string cnt_url =
-      "https://huggingface.co/pakutoma/jasmine-conversion/resolve/main/1GB/c1.cnt";
+  std::string cnt_url = absl::StrCat(
+      "https://huggingface.co/", jd::kDefaultHfRepo, "/resolve/",
+      jd::kDefaultHfRevision, "/1GB/c1.cnt");
   st = jd::DownloadAndVerifyFile(cnt_url, cnt_dest, lfs_entry->expected_sha256,
                                  lfs_entry->size_bytes, nullptr, nullptr);
   if (!st.ok()) {
@@ -152,9 +154,9 @@ int main(int argc, char* argv[]) {
     return 1;
   }
   if (absl::GetFlag(FLAGS_apply)) {
-    st = jd::WriteInstalledConfig(dest);
+    st = jd::WriteActiveTierConfig(tier);
     if (!st.ok()) {
-      std::cerr << "WriteInstalledConfig failed: " << st << "\n";
+      std::cerr << "WriteActiveTierConfig failed: " << st << "\n";
       return 1;
     }
     jd::ShutdownJasmineServer();

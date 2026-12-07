@@ -2,10 +2,10 @@
 // ImmutableConverter + full dictionary + rewriters) against the 4 Jasmine
 // benchmark datasets (natrand, fwajimee_homophones, ajimee, bench1000).
 //
-// Controls Jasmine via environment variables:
-//   JASMINE_DATA_DIR=off            -> pure Mozc (baseline; verify jasmine=OFF)
-//   JASMINE_DATA_DIR=<packed_dir>   -> Jasmine reranking enabled
-//   JASMINE_MODEL_PATH=<model.txt>  -> override model file
+// Controls Jasmine via flags:
+//   --jasmine_data_dir=off            -> pure Mozc (baseline; verify jasmine=OFF)
+//   --jasmine_data_dir=<packed_dir>   -> Jasmine reranking enabled
+//   --jasmine_model_path=<model.txt>  -> override model file
 
 #include <algorithm>
 #include <chrono>
@@ -20,6 +20,7 @@
 
 #include "absl/flags/flag.h"
 #include "absl/log/check.h"
+#include "absl/strings/ascii.h"
 #include "absl/strings/str_cat.h"
 #include "absl/strings/str_split.h"
 #include "absl/strings/string_view.h"
@@ -50,6 +51,10 @@ ABSL_FLAG(bool, immutable_only, false,
           "If true, invoke ImmutableConverter::Convert directly without rewriters");
 ABSL_FLAG(int32_t, max_conversion_candidates_size, 200,
           "Max conversion candidates per segment");
+ABSL_FLAG(std::string, jasmine_data_dir, "",
+          "Pack directory for Jasmine evaluation, or 'off' to disable");
+ABSL_FLAG(std::string, jasmine_model_path, "",
+          "Optional LightGBM model file override for Jasmine evaluation");
 
 namespace {
 
@@ -252,6 +257,18 @@ int main(int argc, char** argv) {
   if (!absl::GetFlag(FLAGS_user_profile_dir).empty()) {
     mozc::SystemUtil::SetUserProfileDirectory(
         absl::GetFlag(FLAGS_user_profile_dir));
+  }
+
+  const std::string jasmine_dir = absl::GetFlag(FLAGS_jasmine_data_dir);
+  const std::string jasmine_model = absl::GetFlag(FLAGS_jasmine_model_path);
+  if (!jasmine_dir.empty()) {
+    const std::string lower = absl::AsciiStrToLower(jasmine_dir);
+    if (lower == "0" || lower == "off" || lower == "false" || lower == "none") {
+      mozc::jasmine::JasmineEngine::Default()->DisableForTesting();
+    } else {
+      mozc::jasmine::JasmineEngine::Default()->ConfigureForTesting(
+          jasmine_dir, jasmine_model);
+    }
   }
 
   const std::string data_path = absl::GetFlag(FLAGS_engine_data_path);
