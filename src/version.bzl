@@ -30,9 +30,9 @@
 # Jasmine Windows Semantic Version: MAJOR.MINOR.PATCH
 # BUILD_OSS / BUILD corresponds to PATCH so the 4-part Mozc/Win32 version
 # format (MAJOR.MINOR.BUILD.REVISION) maps cleanly to SemVer (e.g. 0.1.0.0).
-MAJOR = 0
+MAJOR = 1
 
-MINOR = 1
+MINOR = 0
 
 # PATCH number (BUILD_OSS in upstream Mozc).
 BUILD_OSS = 0
